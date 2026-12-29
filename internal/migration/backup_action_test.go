@@ -388,9 +388,11 @@ func (s fixedSpace) AvailableBytes(string) (uint64, error) { return s.available,
 type backupFakeExecutor struct {
 	result ProcessResult
 	output []byte
+	calls  int
 }
 
 func (e *backupFakeExecutor) Run(_ context.Context, spec ProcessSpec, stdout io.Writer) ProcessResult {
+	e.calls++
 	if len(spec.Args) > 0 && spec.Args[0] == "rm" {
 		return ProcessResult{Outcome: ProcessSucceeded}
 	}

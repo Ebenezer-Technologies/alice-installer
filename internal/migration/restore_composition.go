@@ -28,7 +28,7 @@ func NewProductionRestoreCoordinator(deps ProductionRestoreDependencies) (Restor
 	}
 	executor := deps.DockerExecutor
 	credentials := CredentialTransport{TempRoot: deps.TempRoot}
-	validator := PG11ArchiveValidator{Executor: executor}
+	validator := PostgreSQLArchiveValidator{Executor: executor}
 	listed := listedContainers{deps.Compose}
 	probe := ComposeBackendProbe{Compose: listed}
 	identity := ComposePostgreSQLIdentityProbe{Compose: listed}

@@ -8,6 +8,6 @@ Container ID:
 Image: 
 Destination: 
 
-No backup artifact has been created. Confirm to create a validated backup in the protected destination.
+No backup artifact has been created. Confirm to download the images of the new services and create a validated backup in the protected destination.
 
 Press Enter to confirm or Escape to cancel.

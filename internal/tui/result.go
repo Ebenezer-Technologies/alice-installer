@@ -114,6 +114,14 @@ func (r ResultModel) viewSuccess() string {
 	}
 
 	sb.WriteString("\n")
+	if r.successDetail.Note != "" {
+		sb.WriteString(r.theme.TextMuted.Render("  " + r.successDetail.Note))
+		sb.WriteString("\n\n")
+	}
+	if r.successDetail.Warning != "" {
+		sb.WriteString(r.theme.Danger.Render("  " + r.successDetail.Warning))
+		sb.WriteString("\n\n")
+	}
 	if r.logPath != "" {
 		sb.WriteString(r.theme.TextMuted.Render("  Log: " + r.logPath))
 		sb.WriteString("\n")

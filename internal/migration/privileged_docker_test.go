@@ -72,7 +72,7 @@ func TestRemoveFailureReportsStoppedContainerForRecovery(t *testing.T) {
 func TestStopDispositionRecoveryStartsAndVerifiesSameContainer(t *testing.T) {
 	id := strings.Repeat("b", 64)
 	fake := &recordingExecutor{stdout: []byte("true\n")}
-	result, err := (DockerLegacyContainerController{Executor: fake}).Recover(context.Background(), id, DispositionStop)
+	result, err := (DockerLegacyContainerController{Executor: fake}).Recover(context.Background(), id)
 	if err != nil || !result.Verified || result.Code != DispositionRestartedCode {
 		t.Fatalf("result/error = %#v/%v", result, err)
 	}
@@ -80,14 +80,6 @@ func TestStopDispositionRecoveryStartsAndVerifiesSameContainer(t *testing.T) {
 		t.Fatalf("recovery argv = %#v", fake.specs)
 	}
 	assertDispositionArgvSafe(t, id, fake.specs)
-}
-
-func TestRemoveDispositionRecoveryIsManualAndRunsNoCommand(t *testing.T) {
-	fake := &recordingExecutor{}
-	result, err := (DockerLegacyContainerController{Executor: fake}).Recover(context.Background(), strings.Repeat("c", 64), DispositionRemove)
-	if err != nil || result.Code != DispositionManualRecoveryCode || len(fake.specs) != 0 {
-		t.Fatalf("result/error/specs = %#v/%v/%#v", result, err, fake.specs)
-	}
 }
 
 func assertDispositionArgvSafe(t *testing.T, id string, specs []ProcessSpec) {

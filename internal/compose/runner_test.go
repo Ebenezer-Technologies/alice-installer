@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -403,6 +404,80 @@ func TestCLICompose_ServiceControlUsesBackendOnlyDirectArgv(t *testing.T) {
 				t.Fatalf("command = %q %v, want docker %v", runner.LastName, runner.LastArgs, tt.want)
 			}
 		})
+	}
+}
+
+type recordingRunner struct {
+	ids   string
+	calls []string
+}
+
+func (r *recordingRunner) Run(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+	r.calls = append(r.calls, strings.Join(args, " "))
+	if slices.Contains(args, "ps") {
+		return []byte(r.ids), nil, nil
+	}
+	return nil, nil, nil
+}
+
+func TestCLICompose_StopNewStackKeepsThePortHoldersOffAndRemovesNothing(t *testing.T) {
+	for _, tt := range []struct {
+		ids    string
+		update []string
+	}{{"aaa\nbbb\n", []string{"update --restart=no aaa bbb"}}, {"", nil}} {
+		runner := &recordingRunner{ids: tt.ids}
+		if err := compose.NewCLICompose(runner, nil).StopNewStack(context.Background(), []string{"base.yml"}, ".env"); err != nil {
+			t.Fatal(err)
+		}
+		want := append([]string{
+			"compose -f base.yml --env-file .env stop backend websocket web postgresql-master",
+			"compose -f base.yml --env-file .env ps --all --quiet backend websocket web postgresql-master",
+		}, tt.update...)
+		if !slices.Equal(runner.calls, want) {
+			t.Fatalf("calls = %q, want %q", runner.calls, want)
+		}
+	}
+}
+
+func TestCLICompose_NextAttemptRemovesStoppedContainersAndCreatesWithoutStarting(t *testing.T) {
+	runner := &recordingRunner{}
+	c := compose.NewCLICompose(runner, nil)
+	if err := c.RemoveStoppedNewStack(context.Background(), []string{"base.yml"}, ".env"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CreateService(context.Background(), []string{"base.yml"}, ".env", compose.BackendService); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"compose -f base.yml --env-file .env rm --force backend websocket web postgresql-master", "compose -f base.yml --env-file .env up --no-start --no-deps backend"}
+	if !slices.Equal(runner.calls, want) {
+		t.Fatalf("calls = %q, want %q", runner.calls, want)
+	}
+}
+
+type imageRunner struct {
+	absent string
+	calls  []string
+}
+
+func (r *imageRunner) Run(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+	r.calls = append(r.calls, strings.Join(args, " "))
+	if args[0] == "compose" {
+		return []byte(`{"services":{"backend":{"image":"reg/backend:1"},"web":{"image":"reg/web:1"},"redis":{"image":"redis:7-alpine"}}}`), nil, nil
+	}
+	if args[len(args)-1] == r.absent {
+		return nil, nil, errors.New("no such image")
+	}
+	return []byte("sha256:1\n"), nil, nil
+}
+
+func TestCLICompose_MissingImagesInspectsOnlyTheSelectedServices(t *testing.T) {
+	runner := &imageRunner{absent: "reg/web:1"}
+	missing, err := compose.NewCLICompose(runner, nil).MissingImages(context.Background(), []string{"base.yml"}, ".env", []string{"backend", "web"})
+	if err != nil || len(missing) != 1 || missing[0] != "reg/web:1" {
+		t.Fatalf("MissingImages() = %v, %v", missing, err)
+	}
+	if strings.Contains(strings.Join(runner.calls, "\n"), "redis:7-alpine") {
+		t.Fatalf("inspected a service left out: %v", runner.calls)
 	}
 }
 

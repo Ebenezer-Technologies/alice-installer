@@ -100,7 +100,7 @@ func TestRestoreOnComposeHost(t *testing.T) {
 		{name: "the backend cannot be stopped", host: composeHost{afterStart: []containerState{starting}, stopIgnored: true}, code: "restore-rollback-stop", replacements: 1},
 		{name: "a stopped leftover of the database", host: composeHost{afterStart: []containerState{healthy}, leftover: leftover}, code: "restore-succeeded", replacements: 1},
 		{name: "the database is stopped", host: composeHost{postgres: exited}, code: "restore-postgres-identity"},
-		{name: "recovery before the replacement waits too", host: composeHost{afterStart: []containerState{starting, healthy}}, fail: "env", code: "restore-credentials"},
+		{name: "a failure before the replacement", host: composeHost{}, fail: "env", code: "restore-credentials"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			host := tt.host
@@ -130,7 +130,7 @@ func (r *deadlineRecorder) WaitHealthy(ctx context.Context, files []string, envF
 
 // The 30 s of a rollback step cannot hold a health wait.
 func TestRestoreHealthWaitsAreNotCutByTheRollbackTimeout(t *testing.T) {
-	for fail, waits := range map[string]int{"env": 1, "health": 1} {
+	for fail, waits := range map[string]int{"env": 0, "health": 1} {
 		f := newCoordinatorFakes()
 		f.fail = fail
 		health := &deadlineRecorder{coordinatorFakes: f}

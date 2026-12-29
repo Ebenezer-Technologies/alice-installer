@@ -155,6 +155,10 @@ type HealthReportMsg struct {
 
 // InstallSuccessMsg is emitted when the full installation completes successfully.
 type InstallSuccessMsg struct {
+	// Warning is something left to do by hand after a successful install.
+	Warning string
+	// Note is information to keep, not a problem.
+	Note         string
 	WorkspaceDir string
 	EnvPath      string
 	Services     []compose.ServiceHealth

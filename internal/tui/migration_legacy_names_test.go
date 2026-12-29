@@ -42,8 +42,8 @@ func TestMigrationStopsBeforeQuiescenceOnStoppedLegacyContainer(t *testing.T) {
 				t.Fatalf("quiescence began %d times, want %d", handoff.beginCalls, tt.begins)
 			}
 			if tt.begins == 1 {
-				if m.state != StatePreflight {
-					t.Fatalf("state = %v, want StatePreflight", m.state)
+				if m.state != StateEnvWrite {
+					t.Fatalf("state = %v, want StateEnvWrite", m.state)
 				}
 				return
 			}

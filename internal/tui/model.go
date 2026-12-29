@@ -68,6 +68,8 @@ const (
 	StateDockerAuthFailed       State = iota
 	StateMigrationAuthCheck     State = iota
 	StateMigrationAuthRefresh   State = iota
+	// StateMigrationImages downloads the new images before the legacy backup.
+	StateMigrationImages
 )
 
 // TemplateAssets bundles the embedded installer assets.
@@ -165,6 +167,11 @@ type Model struct {
 	restoreResult                migration.RestoreResult
 	migrationLease               *migration.PreInstallMigrationLease
 	migrationRecoveryCode        string
+	recoveryRan                  bool
+	backupAuthPending            bool
+	migrationPlanning            bool
+	recoveryTargets              []migration.PM2Target
+	newStackStopFailed           bool
 	migrationDiagnostic          *installation.PM2ObservationDiagnostic
 	originalFailure              *InstallFailureMsg
 	quiescenceAuthPending        bool
@@ -261,9 +268,15 @@ func safeErrorClass(err error) string {
 func (m *Model) applyMigrationPortPolicy() {
 	var exemptTCP, exemptUDP map[int]struct{}
 	var legacyPorts map[int]string
-	if m.hasLiveMigrationLease() {
+	if m.hasLiveMigrationLease() || m.migrationPlanning {
 		exemptTCP, exemptUDP = ports.MigrationPortExemptions()
 		legacyPorts, _ = m.deps.Compose.LegacyServicePorts(context.Background())
+	}
+	if m.migrationPlanning {
+		// Still held by the old system, and freed by stopping it.
+		for _, port := range []int{8080, 9090, 4550, m.backupResult.SourcePort} {
+			exemptTCP[port] = struct{}{}
+		}
 	}
 	m.deps.PreflightCoordinator.ExemptTCPPorts = exemptTCP
 	m.deps.PreflightCoordinator.ExemptUDPPorts = exemptUDP
@@ -298,6 +311,11 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 
 	case tea.KeyMsg:
+		// A running recovery must finish: these keys would start a second one on
+		// a lease already used.
+		if m.state == StateMigrationRecovery && (msg.Type == tea.KeyCtrlC || msg.Type == tea.KeyEsc || msg.String() == "q") {
+			return m, nil
+		}
 		switch {
 		case msg.Type == tea.KeyCtrlC:
 			if m.state == StateBackupRunning && m.backupCancel != nil {
@@ -532,6 +550,14 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			}
 			return m.beginAuthorizedMigrationRecovery()
 		}
+		if m.backupAuthPending {
+			m.backupAuthPending = false
+			if msg.Err != nil {
+				m.state, m.migrationRecoveryCode = StateMigrationResult, "migration-auth-refresh-failed"
+				return m, nil
+			}
+			return m.startBackup()
+		}
 		if m.quiescenceAuthPending {
 			m.quiescenceAuthPending = false
 			if msg.Err != nil {
@@ -569,24 +595,27 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		if m.state != StateBackupConfirm || m.deps.LegacyBackupAction == nil {
 			return m, nil
 		}
-		m.state = StateBackupRunning
-		ctx, cancel := context.WithCancel(context.Background())
-		m.backupCancel = cancel
-		m.backupStage = migration.BackupProgressPreparing
-		m.backupElapsed = 0
-		m.backupCancelling = false
-		progress := make(chan tea.Msg, 6)
-		m.backupProgress = progress
-		run := func() tea.Msg {
-			defer close(progress)
-			if action, ok := m.deps.LegacyBackupAction.(legacyBackupProgressAction); ok {
-				result := action.RunWithProgress(ctx, m.backupPlan, func(stage migration.BackupProgressStage) { progress <- BackupProgressMsg{Stage: stage} })
-				return BackupCompletedMsg{Result: result}
-			}
-			return BackupCompletedMsg{Result: m.deps.LegacyBackupAction.Run(ctx, m.backupPlan)}
-		}
-		return m, tea.Batch(run, m.backupSpinner.Tick, backupElapsedTick(), waitBackupProgress(progress))
+		return m.beginMigrationImages()
 
+	case sudoKeepAliveMsg:
+		return m.renewSudo()
+
+	case MigrationImagesReadyMsg:
+		if m.state != StateMigrationImages {
+			return m, nil
+		}
+		if msg.Err != nil {
+			m.log(runlog.Event{Event: "migration-images", Stage: "images", Status: "failed", Code: "migration-images-failed", Fields: runlog.Fields{ErrorClass: safeErrorClass(msg.Err)}})
+			m.originalFailure = &InstallFailureMsg{Err: imagesUnavailableError{msg.Err}, Stage: "migration-images"}
+			m.state, m.migrationRecoveryCode = StateMigrationResult, "nothing-to-recover"
+			return m, nil
+		}
+		// A long download outlives the sudo ticket the backup needs.
+		if m.deps.MigrationAuthRefresher == nil {
+			return m.startBackup()
+		}
+		m.state, m.backupAuthPending = StateMigrationAuthRefresh, true
+		return m, m.deps.MigrationAuthRefresher.Refresh()
 	case BackupProgressMsg:
 		if m.state != StateBackupRunning || m.backupCancelling {
 			return m, nil
@@ -645,13 +674,13 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			m.state = StateMigrationRemoveConfirm
 			return m, nil
 		}
-		return m.authorizeMigrationQuiescence()
+		return m.beginMigrationQuestions()
 
 	case MigrationRemoveConfirmedMsg:
 		if m.state != StateMigrationRemoveConfirm || m.containerDisposition != migration.DispositionRemove {
 			return m, nil
 		}
-		return m.authorizeMigrationQuiescence()
+		return m.beginMigrationQuestions()
 
 	case MigrationQuiescenceCompletedMsg:
 		if m.state != StateMigrationQuiescence {
@@ -663,6 +692,9 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 				m.migrationLease = msg.Lease
 				m.migrationPending = true
 				failure := InstallFailureMsg{Err: msg.Err, Stage: "migration-quiescence-recovery"}
+				if errors.As(msg.Err, new(migration.FinalBackupError)) {
+					failure.Stage = "migration-final-backup"
+				}
 				m.originalFailure = &failure
 				return m.beginMigrationRecovery()
 			}
@@ -670,6 +702,9 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			m.migrationRecoveryCode = boundedQuiescenceCode(msg.Err)
 			if errors.As(msg.Err, new(stoppedLegacyError)) {
 				m.originalFailure = &InstallFailureMsg{Err: msg.Err, Stage: "migration-quiescence"}
+			}
+			if errors.As(msg.Err, new(migration.FinalBackupError)) {
+				m.originalFailure = &InstallFailureMsg{Err: msg.Err, Stage: "migration-final-backup"}
 			}
 			fields := runlog.Fields{ErrorClass: fmt.Sprintf("%T", msg.Err)}
 			if diagnostic := boundedQuiescenceDiagnostic(msg.Err); diagnostic != nil {
@@ -682,20 +717,26 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			return m, nil
 		}
 		m.migrationLease = msg.Lease
+		// Restore the copy taken with no writers left, not the first one.
+		if final := msg.Lease.Final; final.DumpPath != "" {
+			m.backupResult.DumpPath, m.backupResult.ManifestPath = final.DumpPath, final.ManifestPath
+			m.backupResult.SHA256, m.backupResult.Size = final.SHA256, final.Size
+		}
 		targets := make([]runlog.Target, 0, len(msg.Lease.PM2Targets()))
 		for _, target := range msg.Lease.PM2Targets() {
 			targets = append(targets, runlog.Target{PMID: target.PMID, Name: target.Name, Port: target.Port})
 		}
 		m.log(runlog.Event{Event: "pm2-quiescence", Stage: "quiescence", Status: "verified", Code: "pm2-stop-verified", Fields: runlog.Fields{Targets: targets, Attempted: len(targets), Verified: boolPtr(true)}})
+		// Removal waits for the end of a successful migration.
 		dispositionCode := migration.DispositionStoppedCode
-		if m.containerDisposition == migration.DispositionRemove {
-			dispositionCode = migration.DispositionRemovedCode
-		}
 		m.log(runlog.Event{Event: "container-disposition", Stage: "quiescence", Status: "verified", Code: dispositionCode, Fields: runlog.Fields{Verified: boolPtr(true)}})
-		m.migrationPending = true
+		m.migrationPlanning, m.migrationPending = false, true
 		m.applyMigrationPortPolicy()
-		m.state = StatePreflight
-		return m, m.preflight.Init()
+		if taken := m.takenPorts(); len(taken) > 0 {
+			m.originalFailure = &InstallFailureMsg{Err: taken, Stage: "migration-port-check"}
+			return m.beginMigrationRecovery()
+		}
+		return m.startEnvWrite()
 
 	case MigrationRecoveryCompletedMsg:
 		if m.state != StateMigrationRecovery {
@@ -705,6 +746,7 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		m.migrationPending = false
 		m.applyMigrationPortPolicy()
 		m.migrationRecoveryCode = boundedRecoveryCode(msg.Recovery, msg.Err)
+		m.newStackStopFailed = msg.StackStopErr != nil
 		recoveryFields := runlog.Fields{Attempted: msg.Recovery.Attempted, Recovered: msg.Recovery.Recovered, Verified: boolPtr(msg.Recovery.Verified), ErrorClass: fmt.Sprintf("%T", msg.Err)}
 		if msg.Recovery.Diagnostic != nil {
 			recoveryFields.Operation, recoveryFields.Cause = msg.Recovery.Diagnostic.Operation, msg.Recovery.Diagnostic.Cause
@@ -730,6 +772,12 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			m.state = StateMigrationResult
 			return m, nil
 		}
+		msg.Success.Note, msg.Success.Warning = m.retirementLines(msg.Retirement)
+		status := "done"
+		if len(msg.Retirement.Pending) > 0 {
+			status = "pending"
+		}
+		m.log(runlog.Event{Event: "legacy-retirement", Stage: "success", Status: status, Code: "restart-policy-" + msg.Retirement.RestartPolicy})
 		m.state = StateResult
 		m.result = NewResultModel(m.deps.Theme, &msg.Success, nil)
 		return m, nil
@@ -847,32 +895,10 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 	case PortsConfirmedMsg:
 		m.confirmedPorts = msg.FinalPorts
 		m.composeServices = selectedComposeServices(msg.ExcludedServices)
-		m.state = StateEnvWrite
-		// Build the envgen.Input from accumulated state.
-		envInput := envgen.Input{
-			Workspace:        m.workspaceName,
-			Arch:             m.deps.Arch.Detect(),
-			Ports:            portsConfigFromMap(m.confirmedPorts),
-			GeneratePassword: true,
+		if m.migrationPlanning {
+			return m.authorizeMigrationQuiescence()
 		}
-		if m.optionalPackages[OptionalPackageAsterisk] {
-			envInput.Asterisk = m.asteriskOptions.AMI
-		}
-		workspaceDir := m.deps.WorkspaceDir
-		if workspaceDir == "" {
-			workspaceDir = m.deps.MediaDir // fallback for tests that don't set WorkspaceDir
-		}
-		envTarget := filepath.Join(workspaceDir, ".env")
-		m.envwrite = NewEnvWriteModel(
-			m.deps.Theme,
-			m.deps.Envgen,
-			m.deps.Writer,
-			m.deps.Assets,
-			envTarget,
-			envInput,
-		)
-		m.envwrite.replacesLegacy = m.migrationPending
-		return m, m.envwrite.Init()
+		return m.startEnvWrite()
 
 	case EnvWrittenMsg:
 		m.envPath = msg.Path
@@ -891,9 +917,7 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			m.asteriskSetup = NewAsteriskSetupModel(m.deps.Theme, m.deps.AsteriskInstaller, m.asteriskOptions)
 			return m, m.asteriskSetup.Init()
 		}
-		m.state = StatePull
-		m.pull = NewPullModel(m.deps.Theme, m.deps.Compose, m.composeFiles, m.envPath, m.composeServices)
-		return m, m.pull.Init()
+		return m.startPull()
 
 	case AsteriskSetupCompleteMsg:
 		updated, cmd := m.asteriskSetup.Update(msg)
@@ -901,13 +925,12 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		return m, cmd
 
 	case PullStartedMsg:
-		m.state = StatePull
-		m.pull = NewPullModel(m.deps.Theme, m.deps.Compose, m.composeFiles, m.envPath, m.composeServices)
-		return m, m.pull.Init()
+		return m.startPull()
 
 	case DeployStartedMsg:
 		m.state = StateDeploy
 		m.deploy = NewDeployModel(m.deps.Theme, m.deps.Compose, m.composeFiles, m.envPath, m.composeServices)
+		m.deploy.migrating = m.hasLiveMigrationLease()
 		return m, m.deploy.Init()
 
 	case DeployCompleteMsg:
@@ -1029,6 +1052,9 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		updated, cmd = m.asteriskSetup.Update(msg)
 		m.asteriskSetup = updated
 
+	case StateMigrationImages:
+		m.pull, cmd = m.pull.Update(msg)
+
 	case StatePull:
 		var updated PullModel
 		updated, cmd = m.pull.Update(msg)
@@ -1069,8 +1095,76 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 	return m, cmd
 }
 
+func (m Model) startBackup() (Model, tea.Cmd) {
+	m.state = StateBackupRunning
+	ctx, cancel := context.WithCancel(context.Background())
+	m.backupCancel = cancel
+	m.backupStage = migration.BackupProgressPreparing
+	m.backupElapsed = 0
+	m.backupCancelling = false
+	progress := make(chan tea.Msg, 6)
+	m.backupProgress = progress
+	run := func() tea.Msg {
+		defer close(progress)
+		if action, ok := m.deps.LegacyBackupAction.(legacyBackupProgressAction); ok {
+			result := action.RunWithProgress(ctx, m.backupPlan, func(stage migration.BackupProgressStage) { progress <- BackupProgressMsg{Stage: stage} })
+			return BackupCompletedMsg{Result: result}
+		}
+		return BackupCompletedMsg{Result: m.deps.LegacyBackupAction.Run(ctx, m.backupPlan)}
+	}
+	return m, tea.Batch(run, m.backupSpinner.Tick, backupElapsedTick(), waitBackupProgress(progress))
+}
+
+func (m Model) startEnvWrite() (Model, tea.Cmd) {
+	m.state = StateEnvWrite
+	// Build the envgen.Input from accumulated state.
+	envInput := envgen.Input{
+		Workspace:        m.workspaceName,
+		Arch:             m.deps.Arch.Detect(),
+		Ports:            portsConfigFromMap(m.confirmedPorts),
+		GeneratePassword: true,
+	}
+	if m.optionalPackages[OptionalPackageAsterisk] {
+		envInput.Asterisk = m.asteriskOptions.AMI
+	}
+	workspaceDir := m.deps.WorkspaceDir
+	if workspaceDir == "" {
+		workspaceDir = m.deps.MediaDir // fallback for tests that don't set WorkspaceDir
+	}
+	envTarget := filepath.Join(workspaceDir, ".env")
+	m.envwrite = NewEnvWriteModel(
+		m.deps.Theme,
+		m.deps.Envgen,
+		m.deps.Writer,
+		m.deps.Assets,
+		envTarget,
+		envInput,
+	)
+	m.envwrite.replacesLegacy = m.migrationPending
+	return m, m.envwrite.Init()
+}
+
+// workspaceDir is where the installer writes; MediaDir covers tests without one.
+func (m Model) workspaceDir() string {
+	if m.deps.WorkspaceDir != "" {
+		return m.deps.WorkspaceDir
+	}
+	return m.deps.MediaDir
+}
+
+// startPull goes straight on in a migration: its images were pulled and checked
+// before anything was stopped.
+func (m Model) startPull() (tea.Model, tea.Cmd) {
+	if m.hasLiveMigrationLease() {
+		return m.Update(PullCompleteMsg{})
+	}
+	m.state = StatePull
+	m.pull = NewPullModel(m.deps.Theme, m.deps.Compose, m.composeFiles, m.envPath, m.composeServices)
+	return m, m.pull.Init()
+}
+
 func stateName(state State) string {
-	names := [...]string{"splash", "preflight", "bootstrap", "workspace-input", "optional-packages", "port-scan", "env-write", "asterisk-setup", "pull", "deploy", "verify", "result", "detecting", "context-menu", "updating", "blocked-operation", "action-result", "migration-environment", "migration-auth", "migration-auth-failed", "backup-preflight", "backup-confirm", "backup-running", "backup-result", "migration-blocked", "database-restore", "migration-result", "migration-quiescence", "migration-recovery", "migration-success", "migration-confirm", "migration-cancelled", "migration-disposition", "migration-remove-confirm", "docker-auth", "docker-auth-failed", "migration-authorization-check", "migration-authorization-refresh"}
+	names := [...]string{"splash", "preflight", "bootstrap", "workspace-input", "optional-packages", "port-scan", "env-write", "asterisk-setup", "pull", "deploy", "verify", "result", "detecting", "context-menu", "updating", "blocked-operation", "action-result", "migration-environment", "migration-auth", "migration-auth-failed", "backup-preflight", "backup-confirm", "backup-running", "backup-result", "migration-blocked", "database-restore", "migration-result", "migration-quiescence", "migration-recovery", "migration-success", "migration-confirm", "migration-cancelled", "migration-disposition", "migration-remove-confirm", "docker-auth", "docker-auth-failed", "migration-authorization-check", "migration-authorization-refresh", "migration-images"}
 	if int(state) < 0 || int(state) >= len(names) {
 		return "unknown"
 	}
@@ -1104,7 +1198,7 @@ func rollbackName(status migration.RollbackStatus) string {
 func (m Model) backupConfirmationView() string {
 	review := m.backupPlan.Review()
 	return m.deps.Theme.Primary.Bold(true).Render("Review PostgreSQL backup") + fmt.Sprintf(
-		"\n\nSelected environment: %s\nEndpoint: %s\nDatabase: %s\nUser: %s\nContainer ID: %s\nImage: %s\nDestination: %s\n\nNo backup artifact has been created. Confirm to create a validated backup in the protected destination.\n\nPress Enter to confirm or Escape to cancel.\n",
+		"\n\nSelected environment: %s\nEndpoint: %s\nDatabase: %s\nUser: %s\nContainer ID: %s\nImage: %s\nDestination: %s\n\nNo backup artifact has been created. Confirm to download the images of the new services and create a validated backup in the protected destination.\n\nPress Enter to confirm or Escape to cancel.\n",
 		review.Environment,
 		review.Endpoint,
 		review.Database,
@@ -1171,6 +1265,9 @@ func (m Model) View() string {
 		if m.migrationRecoveryAuthPending {
 			return m.deps.Theme.TextMuted.Render("Requesting migration authorization in the terminal before bounded recovery…")
 		}
+		if m.backupAuthPending {
+			return m.deps.Theme.TextMuted.Render("Requesting migration authorization in the terminal before the backup…")
+		}
 		return m.deps.Theme.TextMuted.Render("Migration authorization expired. Requesting authorization in the terminal before deploy…")
 	case StateDockerAuth:
 		return m.deps.Theme.TextMuted.Render("Requesting Docker authorization in the terminal…")
@@ -1180,6 +1277,8 @@ func (m Model) View() string {
 		return m.deps.Theme.TextMuted.Render("Reviewing legacy backup prerequisites…")
 	case StateBackupConfirm:
 		return m.backupConfirmationView()
+	case StateMigrationImages:
+		return m.migrationImagesView()
 	case StateBackupRunning:
 		return m.backupRunningView()
 	case StateMigrationConfirm:
@@ -1271,9 +1370,15 @@ func waitBackupProgress(progress <-chan tea.Msg) tea.Cmd {
 func (m Model) backupResultView() string {
 	var b strings.Builder
 	b.WriteString(m.deps.Theme.Primary.Bold(true).Render("Backup did not validate"))
-	b.WriteString("\n\nLater migration steps remain blocked.\n\n")
+	b.WriteString("\n\nLater migration steps remain blocked. Nothing was stopped.\n\n")
 	b.WriteString(m.backupStagesView())
 	b.WriteString(fmt.Sprintf("\nFailure code: %s\nRemediation: %s\n", m.backupResult.FailureCode.String(), m.backupResult.Remediation.String()))
+	if detail := m.backupResult.Detail; detail != "" {
+		if m.width > 0 {
+			detail = lipgloss.NewStyle().Width(m.width).Render(detail)
+		}
+		b.WriteString("\n" + detail + "\n")
+	}
 	return b.String()
 }
 

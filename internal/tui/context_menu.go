@@ -190,6 +190,7 @@ func safeEvidenceLabel(e installation.Evidence) string {
 		installation.EvidenceWorkspacePartial:           "Partial workspace artifacts found",
 		installation.EvidenceWorkspaceInvalid:           "Invalid workspace artifacts found",
 		installation.EvidenceWorkspaceUnreadable:        "Workspace artifacts could not be read",
+		installation.EvidenceMigrationUnfinished:        "An earlier migration did not finish",
 		installation.EvidencePM2AliceProcess:            "Configured legacy PM2 deployment found",
 		installation.EvidencePM2Absent:                  "No configured legacy PM2 deployment found",
 		installation.EvidencePM2Unavailable:             "PM2 is not installed",

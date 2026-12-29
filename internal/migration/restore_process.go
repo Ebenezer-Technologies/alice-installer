@@ -72,7 +72,7 @@ func BuildTargetBackupDump(config workspace.TargetDatabaseConfig, credential Cre
 		"--label", HelperCleanupLabel + "=true", "--label", HelperOperationLabel + "=" + operationID,
 		"--mount", "type=bind,src=" + credential.hostPath + ",dst=" + ContainerPGPassPath + ",readonly",
 		"--env", "PGPASSFILE=" + ContainerPGPassPath, string(PostgreSQLClientImage),
-		"pg_dump", "--format=custom", "--file=-", "--no-password",
+		"pg_dump", "--format=custom", "--no-password",
 		"--host=" + config.Host, fmt.Sprintf("--port=%d", config.Port), "--username=" + config.User, "--dbname=" + config.Database,
 	}, Timeout: defaultProcessTimeout}, nil
 }
@@ -166,6 +166,9 @@ func BuildTargetReplacement(request TargetReplacementRequest) (ReplacementPlan, 
 	timeout := request.Timeout
 	if timeout == 0 {
 		timeout = defaultProcessTimeout
+	}
+	if info, err := os.Stat(request.DumpPath); err == nil && request.Timeout == 0 {
+		timeout = timeoutFor(info.Size())
 	}
 	common := replacementCommon(request.Credential, request.DumpPath)
 	maintenance := []string{"--host=" + request.Config.Host, fmt.Sprintf("--port=%d", request.Config.Port), "--username=" + request.Config.User, "--no-password"}

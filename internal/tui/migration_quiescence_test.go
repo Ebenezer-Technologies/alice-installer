@@ -107,6 +107,7 @@ func TestMigrationQuiescenceAcquiresLeaseBeforePreflight(t *testing.T) {
 	m = updated.(Model)
 	updated, cmd = m.Update(cmd())
 	m = updated.(Model)
+	m, cmd = answerQuestions(t, m)
 	if m.state != StateMigrationAuthRefresh || cmd == nil || refresher.calls != 1 || handoff.beginCalls != 0 {
 		t.Fatalf("authorization state/cmd/refreshes/calls = %v/%v/%d/%d", m.state, cmd, refresher.calls, handoff.beginCalls)
 	}
@@ -117,7 +118,7 @@ func TestMigrationQuiescenceAcquiresLeaseBeforePreflight(t *testing.T) {
 	}
 	updated, cmd = m.Update(cmd())
 	m = updated.(Model)
-	if m.state != StatePreflight || !m.migrationPending || m.migrationLease == nil || handoff.beginCalls != 1 || cmd == nil {
+	if m.state != StateEnvWrite || !m.migrationPending || m.migrationLease == nil || handoff.beginCalls != 1 || cmd == nil {
 		t.Fatalf("lease handoff state/pending/lease/calls/cmd = %v/%t/%t/%d/%v", m.state, m.migrationPending, m.migrationLease != nil, handoff.beginCalls, cmd)
 	}
 	if got := handoff.lastBackupRef.DumpPath; got != backup.DumpPath {
@@ -194,6 +195,7 @@ func TestMigrationQuiescenceFailureBlocksBeforePreflight(t *testing.T) {
 	m = updated.(Model)
 	updated, cmd = m.Update(cmd())
 	m = updated.(Model)
+	m, cmd = answerQuestions(t, m)
 	updated, cmd = m.Update(cmd())
 	m = updated.(Model)
 	if m.state != StateMigrationResult || m.migrationPending || m.migrationLease != nil || cmd != nil {

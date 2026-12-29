@@ -56,19 +56,19 @@ func TestMigrationOccupiedLegacyPortsSelectComposeServices(t *testing.T) {
 			m, _ = sendMsg(m, confirmed)
 			m, _ = sendMsg(m, EnvWrittenMsg{Path: deps.WorkspaceDir + "/.env"})
 
-			if result := m.pull.runPull(); result != (PullCompleteMsg{}) {
-				t.Fatalf("pull result = %#v, want PullCompleteMsg", result)
-			}
 			m, _ = sendMsg(m, DeployStartedMsg{})
 			if result := m.deploy.runDeploy(); result != (DeployCompleteMsg{}) {
 				t.Fatalf("deploy result = %#v, want DeployCompleteMsg", result)
 			}
 
-			if len(runner.PullCalls) != 1 || !slices.Equal(runner.PullCalls[0].Services, tt.want) {
-				t.Fatalf("pull services = %#v, want %v", runner.PullCalls, tt.want)
+			// Pulled before anything was stopped: nothing is asked of the registry now.
+			if len(runner.PullCalls) != 0 {
+				t.Fatalf("pull calls = %#v, want none", runner.PullCalls)
 			}
-			if len(runner.UpCalls) != 1 || !slices.Equal(runner.UpCalls[0].Services, tt.want) {
-				t.Fatalf("up services = %#v, want %v", runner.UpCalls, tt.want)
+			// The backend is only created: the restore starts it.
+			started := slices.DeleteFunc(slices.Clone(tt.want), func(service string) bool { return service == compose.BackendService })
+			if len(runner.UpCalls) != 1 || !slices.Equal(runner.UpCalls[0].Services, started) || !slices.Contains(runner.CallOrder, "create:"+compose.BackendService) {
+				t.Fatalf("up services = %#v, want %v", runner.UpCalls, started)
 			}
 
 		})

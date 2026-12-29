@@ -25,6 +25,12 @@ const (
 	defaultProcessTimeout = 30 * time.Minute
 )
 
+// timeoutFor bounds a step by the data it moves: at least 30 minutes, then at
+// 512 KiB/s, about a fifth of the slowest restore seen.
+func timeoutFor(bytes int64) time.Duration {
+	return max(defaultProcessTimeout, time.Duration(bytes/(512<<10))*time.Second)
+}
+
 var ErrProcessPrecondition = errors.New("migration process precondition failed")
 
 type CredentialTransport struct{ TempRoot string }

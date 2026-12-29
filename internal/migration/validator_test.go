@@ -14,13 +14,13 @@ import (
 
 const validationSecretSentinel = "synthetic-secret-validation-boundary"
 
-func TestPG11ArchiveValidatorUsesPinnedRestoreListWithoutDatabaseConnection(t *testing.T) {
+func TestPostgreSQLArchiveValidatorUsesPinnedRestoreListWithoutDatabaseConnection(t *testing.T) {
 	dump := filepath.Join(t.TempDir(), "staged.dump.part")
-	if err := os.WriteFile(dump, []byte("custom dump"), 0o600); err != nil {
+	if err := os.WriteFile(dump, []byte(strings.Repeat("d", minimumArchiveBytes)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	executor := &validationFakeExecutor{listing: "; Archive created at 2026-07-11\n1; 0 0 TABLE public alice\n"}
-	validator := PG11ArchiveValidator{Executor: executor, Timeout: time.Second}
+	validator := PostgreSQLArchiveValidator{Executor: executor, Timeout: time.Second}
 
 	if err := validator.Validate(context.Background(), dump); err != nil {
 		t.Fatalf("Validate() error = %v", err)
@@ -44,7 +44,7 @@ func TestPG11ArchiveValidatorUsesPinnedRestoreListWithoutDatabaseConnection(t *t
 		"run", "--rm", "--pull=never", "--name", spec.Args[4],
 		"--mount", "type=bind,src=" + dump + ",dst=" + ContainerDumpPath + ",readonly",
 		"--user", fmt.Sprintf("%d:%d", uid, gid),
-		string(PostgreSQL11Image), "pg_restore", "--list", ContainerDumpPath,
+		string(PostgreSQLClientImage), "pg_restore", "--list", ContainerDumpPath,
 	}
 	if strings.Join(spec.Args, "\x00") != strings.Join(wantArgs, "\x00") {
 		t.Fatalf("validator argv = %#v, want %#v", spec.Args, wantArgs)
@@ -56,7 +56,7 @@ func TestPG11ArchiveValidatorUsesPinnedRestoreListWithoutDatabaseConnection(t *t
 
 func TestSafeStagedDumpRejectsMismatchedOwnership(t *testing.T) {
 	dump := filepath.Join(t.TempDir(), "staged.dump.part")
-	if err := os.WriteFile(dump, []byte("custom dump"), 0o600); err != nil {
+	if err := os.WriteFile(dump, []byte(strings.Repeat("d", minimumArchiveBytes)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	uid, gid, ok := stagedDumpOwner(dump)
@@ -68,10 +68,10 @@ func TestSafeStagedDumpRejectsMismatchedOwnership(t *testing.T) {
 	}
 }
 
-func TestPG11ArchiveValidatorRejectsUnsafePathAndMode(t *testing.T) {
+func TestPostgreSQLArchiveValidatorRejectsUnsafePathAndMode(t *testing.T) {
 	dir := t.TempDir()
 	dump := filepath.Join(dir, "staged.dump.part")
-	if err := os.WriteFile(dump, []byte("custom dump"), 0o600); err != nil {
+	if err := os.WriteFile(dump, []byte(strings.Repeat("d", minimumArchiveBytes)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	symlink := filepath.Join(dir, "staged-link")
@@ -94,7 +94,7 @@ func TestPG11ArchiveValidatorRejectsUnsafePathAndMode(t *testing.T) {
 				}
 			}
 			executor := &validationFakeExecutor{}
-			if err := (PG11ArchiveValidator{Executor: executor}).Validate(context.Background(), tt.path); !errors.Is(err, ErrArchiveValidation) {
+			if err := (PostgreSQLArchiveValidator{Executor: executor}).Validate(context.Background(), tt.path); !errors.Is(err, ErrArchiveValidation) {
 				t.Fatalf("Validate() error = %v, want ErrArchiveValidation", err)
 			}
 			if len(executor.specs) != 0 {
@@ -104,9 +104,9 @@ func TestPG11ArchiveValidatorRejectsUnsafePathAndMode(t *testing.T) {
 	}
 }
 
-func TestPG11ArchiveValidatorAcceptsDockerAutoRemovalWithRealExecutor(t *testing.T) {
+func TestPostgreSQLArchiveValidatorAcceptsDockerAutoRemovalWithRealExecutor(t *testing.T) {
 	dump := filepath.Join(t.TempDir(), "staged.dump.part")
-	if err := os.WriteFile(dump, []byte("custom dump"), 0o600); err != nil {
+	if err := os.WriteFile(dump, []byte(strings.Repeat("d", minimumArchiveBytes)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	binDir := t.TempDir()
@@ -120,15 +120,15 @@ func TestPG11ArchiveValidatorAcceptsDockerAutoRemovalWithRealExecutor(t *testing
 	}
 	t.Setenv("PATH", binDir)
 
-	validator := PG11ArchiveValidator{Executor: OSBinaryExecutor{}, Timeout: time.Second}
+	validator := PostgreSQLArchiveValidator{Executor: OSBinaryExecutor{}, Timeout: time.Second}
 	if err := validator.Validate(context.Background(), dump); err != nil {
 		t.Fatalf("Validate() error = %v", err)
 	}
 }
 
-func TestPG11ArchiveValidatorRejectsEmptyMalformedAndFailedListings(t *testing.T) {
+func TestPostgreSQLArchiveValidatorRejectsEmptyMalformedAndFailedListings(t *testing.T) {
 	dump := filepath.Join(t.TempDir(), "staged.dump.part")
-	if err := os.WriteFile(dump, []byte("custom dump"), 0o600); err != nil {
+	if err := os.WriteFile(dump, []byte(strings.Repeat("d", minimumArchiveBytes)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, tt := range []struct {
@@ -141,7 +141,7 @@ func TestPG11ArchiveValidatorRejectsEmptyMalformedAndFailedListings(t *testing.T
 		{name: "failed", result: ProcessResult{Outcome: ProcessFailed, StderrCode: validationSecretSentinel}, listing: "; Archive created\n1; 0 0 TABLE public alice\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			validator := PG11ArchiveValidator{Executor: &validationFakeExecutor{result: tt.result, listing: tt.listing}}
+			validator := PostgreSQLArchiveValidator{Executor: &validationFakeExecutor{result: tt.result, listing: tt.listing}}
 			if err := validator.Validate(context.Background(), dump); !errors.Is(err, ErrArchiveValidation) {
 				t.Fatalf("Validate() error = %v, want ErrArchiveValidation", err)
 			}
@@ -171,9 +171,9 @@ func (e *validationFakeExecutor) Run(_ context.Context, spec ProcessSpec, stdout
 	return e.result
 }
 
-func TestPG11ArchiveValidatorFailsClosedOnCancellationOverflowAndCleanupFailure(t *testing.T) {
+func TestPostgreSQLArchiveValidatorFailsClosedOnCancellationOverflowAndCleanupFailure(t *testing.T) {
 	dump := filepath.Join(t.TempDir(), "staged.dump.part")
-	if err := os.WriteFile(dump, []byte("custom dump"), 0o600); err != nil {
+	if err := os.WriteFile(dump, []byte(strings.Repeat("d", minimumArchiveBytes)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	tests := []struct {
@@ -182,12 +182,12 @@ func TestPG11ArchiveValidatorFailsClosedOnCancellationOverflowAndCleanupFailure(
 		executor *validationFakeExecutor
 	}{
 		{name: "cancelled", ctx: cancelledValidationContext(), executor: &validationFakeExecutor{}},
-		{name: "oversized listing", ctx: context.Background(), executor: &validationFakeExecutor{listing: strings.Repeat("x", 64<<10+1)}},
+		{name: "large listing without entries", ctx: context.Background(), executor: &validationFakeExecutor{listing: strings.Repeat("x", 64<<10+1)}},
 		{name: "cleanup failure", ctx: context.Background(), executor: &validationFakeExecutor{listing: "; Archive created\n1; 0 0 TABLE public alice\n", cleanup: ProcessResult{Outcome: ProcessFailed}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			validator := PG11ArchiveValidator{Executor: tt.executor}
+			validator := PostgreSQLArchiveValidator{Executor: tt.executor}
 			if err := validator.Validate(tt.ctx, dump); !errors.Is(err, ErrArchiveValidation) {
 				t.Fatalf("Validate() error = %v, want ErrArchiveValidation", err)
 			}

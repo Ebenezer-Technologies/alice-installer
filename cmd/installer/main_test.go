@@ -334,6 +334,13 @@ func TestNewDependencies_WiresInteractiveDetectionAndUpdate(t *testing.T) {
 		if deps.LegacyBackupAction == nil || deps.LegacyRestoreAction == nil || deps.MigrationHandoff == nil || deps.LegacyBackupRequest.ConfigEnvironment != "" || deps.LegacyBackupRequest.Destination != "/opt/alice/backups/" {
 			t.Fatalf("supported interactive platforms must wire backup, restore, and PM2 handoff actions for /opt/alice/backups/, got %q", deps.LegacyBackupRequest.Destination)
 		}
+		handoff, ok := deps.MigrationHandoff.(*migration.PreInstallMigrationCoordinator)
+		if !ok {
+			t.Fatalf("handoff = %T", deps.MigrationHandoff)
+		}
+		if final, ok := handoff.Final.(migration.FinalLegacyBackup); !ok || final.Destination != "/opt/alice/backups/" || final.Action.Validator == nil {
+			t.Fatalf("final backup = %#v", handoff.Final)
+		}
 	} else if deps.LegacyBackupAction != nil || deps.LegacyRestoreAction != nil || deps.MigrationHandoff != nil {
 		t.Fatal("unsupported platforms must not wire backup, restore, or PM2 handoff actions")
 	}
@@ -959,9 +966,16 @@ func TestInteractiveProductionMigrationUsesOnlySudoDockerAdapters(t *testing.T) 
 	if _, ok := action.Executor.(migration.SudoDockerExecutor); !ok {
 		t.Fatalf("migration helper executor = %T", action.Executor)
 	}
-	validator, ok := action.Validator.(migration.PG11ArchiveValidator)
+	validator, ok := action.Validator.(migration.PostgreSQLArchiveValidator)
 	if !ok {
 		t.Fatalf("archive validator = %T", action.Validator)
+	}
+	space, ok := action.Space.(migration.DatabaseSpaceCheck)
+	if !ok {
+		t.Fatalf("disk space check = %T", action.Space)
+	}
+	if _, ok := space.Executor.(migration.SudoDockerExecutor); !ok {
+		t.Fatalf("disk space check executor = %T", space.Executor)
 	}
 	if _, ok := validator.Executor.(migration.SudoDockerExecutor); !ok {
 		t.Fatalf("archive validator executor = %T", validator.Executor)

@@ -59,16 +59,6 @@ func TestRestoreCoordinatorStopsBackendBeforeRollbackAndAfterRecoveryFailures(t 
 	}
 }
 
-func TestRestoreCoordinatorUsesBoundedRecoveryContextAndReportsRecoveryErrors(t *testing.T) {
-	f := newCoordinatorFakes()
-	f.fail = "env-start"
-	coordinator := RestoreCoordinator{Waiter: f, EnvReader: f, Legacy: f, Target: f, Services: f, PostgreSQL: f, PostgreSQLIdentity: f, Replacement: f, Health: f, BackendStopped: f, RollbackContext: f.rollbackContext}
-	result := coordinator.Run(context.Background(), supportedRequest())
-	if result.Outcome != RestoreFailedBeforeCutover || result.Code != "restore-backend-recovery" || f.rollbackContexts != 1 {
-		t.Fatalf("result = %#v, rollback contexts = %d", result, f.rollbackContexts)
-	}
-}
-
 func TestRestoreCoordinatorFailureMatrixKeepsBackendStopped(t *testing.T) {
 	for _, tc := range []struct {
 		fail    string
@@ -111,7 +101,7 @@ func TestRestoreCoordinatorSuccessfulCutoverUsesExactWaitAndBackendOnly(t *testi
 	}
 }
 
-func TestRestoreCoordinatorPreMutationFailuresDoNotReplaceAndRecoverBackend(t *testing.T) {
+func TestRestoreCoordinatorPreMutationFailuresLeaveTheBackendStopped(t *testing.T) {
 	for _, tc := range []struct {
 		name, fail, code string
 	}{
@@ -127,8 +117,9 @@ func TestRestoreCoordinatorPreMutationFailuresDoNotReplaceAndRecoverBackend(t *t
 			if result.Outcome != RestoreFailedBeforeCutover || result.Mutated || result.Code != tc.code || f.replacements != 0 {
 				t.Fatalf("result = %#v, replacements = %d", result, f.replacements)
 			}
-			if !coordinatorContains(f.calls, "start:backend") || !coordinatorContains(f.calls, "health") {
-				t.Fatalf("unchanged target did not recover backend: %v", f.calls)
+			// The backend never ran: starting it over an empty database only delays the old system.
+			if coordinatorContains(f.calls, "start:backend") || coordinatorContains(f.calls, "health") {
+				t.Fatalf("backend was started before the restore: %v", f.calls)
 			}
 		})
 	}
@@ -138,7 +129,7 @@ func TestRestoreCoordinatorUsesReplacementMutationEvidenceAtDropBoundary(t *test
 	f := newCoordinatorFakes()
 	f.fail = "pre-drop"
 	result := RestoreCoordinator{Waiter: f, EnvReader: f, Legacy: f, Target: f, Services: f, PostgreSQL: f, PostgreSQLIdentity: f, Replacement: f, Health: f, BackendStopped: f}.Run(context.Background(), supportedRequest())
-	if result.Outcome != RestoreFailedBeforeCutover || result.Mutated || result.Rollback != RollbackNotRequired || f.replacements != 1 || !coordinatorContains(f.calls, "start:backend") {
+	if result.Outcome != RestoreFailedBeforeCutover || result.Mutated || result.Rollback != RollbackNotRequired || f.replacements != 1 || coordinatorContains(f.calls, "start:backend") {
 		t.Fatalf("result = %#v, calls = %v", result, f.calls)
 	}
 }

@@ -595,3 +595,18 @@ func errorText(err error) string {
 	}
 	return err.Error()
 }
+
+type saveRunner struct{ calls []string }
+
+func (r *saveRunner) Run(_ context.Context, name string, args ...string) ([]byte, []byte, error) {
+	r.calls = append(r.calls, strings.Join(append([]string{name}, args...), " "))
+	return nil, nil, nil
+}
+
+func TestPM2QuiescerSavesTheListOfTheDaemonItStopped(t *testing.T) {
+	runner := &saveRunner{}
+	q := PM2Quiescer{Controller: PM2Controller{Runner: RootPM2Boundary{Runner: runner}}}
+	if err := q.Save(context.Background()); err != nil || len(runner.calls) != 1 || runner.calls[0] != "sudo -n pm2 save" {
+		t.Fatalf("Save() = %v, calls = %q", err, runner.calls)
+	}
+}

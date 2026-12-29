@@ -110,10 +110,11 @@ const (
 	BackupFailurePublication
 	BackupFailureSudoDockerPermission
 	BackupFailureLegacyContainerStopped
+	BackupFailureDiskSpace
 )
 
 func (c BackupFailureCode) String() string {
-	codes := [...]string{"", "backup-precondition", "backup-engine-unavailable", "backup-resolved-config-invalid", "backup-legacy-container-invalid", "backup-legacy-container-image-untrusted", "backup-legacy-container-identity-mismatch", "backup-legacy-container-endpoint-mismatch", "backup-legacy-container-unsafe", "backup-legacy-container-ambiguous", "backup-cancelled", "backup-destination", "backup-credentials", "backup-helper-precondition", "backup-dump-timeout", "backup-dump", "backup-helper-cleanup", "backup-staged-sync", "backup-staged-close", "backup-staged-empty", "backup-archive-validation", "backup-publication", "backup-sudo-docker-permission", "backup-legacy-container-stopped"}
+	codes := [...]string{"", "backup-precondition", "backup-engine-unavailable", "backup-resolved-config-invalid", "backup-legacy-container-invalid", "backup-legacy-container-image-untrusted", "backup-legacy-container-identity-mismatch", "backup-legacy-container-endpoint-mismatch", "backup-legacy-container-unsafe", "backup-legacy-container-ambiguous", "backup-cancelled", "backup-destination", "backup-credentials", "backup-helper-precondition", "backup-dump-timeout", "backup-dump", "backup-helper-cleanup", "backup-staged-sync", "backup-staged-close", "backup-staged-empty", "backup-archive-validation", "backup-publication", "backup-sudo-docker-permission", "backup-legacy-container-stopped", "backup-disk-space"}
 	if int(c) >= len(codes) || c == BackupFailureNone {
 		return "backup-failed"
 	}
@@ -134,6 +135,7 @@ const (
 	BackupRemediationStorage
 	BackupRemediationArchive
 	BackupRemediationRestartLegacyContainer
+	BackupRemediationFreeSpace
 )
 
 func (r BackupRemediation) String() string {
@@ -143,12 +145,13 @@ func (r BackupRemediation) String() string {
 		"Verify the legacy database and backup destination, then retry.",
 		"Verify destination permissions and free space, then retry.",
 		"Verify local credential-file permissions, then retry.",
-		"Verify the approved PostgreSQL helper image is available, then retry.",
+		"Verify the PostgreSQL helper images are available (sudo docker pull " + string(PostgreSQLClientImage) + "), then retry.",
 		"Verify database availability and retry the backup.",
 		"Verify Docker and the legacy database are available, then retry.",
 		"Verify destination storage health and free space, then retry.",
 		"Verify the pinned PostgreSQL helper image and retry; do not continue migration.",
 		"Restart and verify the legacy PostgreSQL master, then retry the backup; the installer will not start it automatically.",
+		"Free the disk space listed here, then run the installer again.",
 	}
 	if int(r) >= len(hints) {
 		return hints[0]
@@ -212,6 +215,10 @@ func cloneSources(sources map[string]ValueSource) map[string]ValueSource {
 }
 
 type BackupResult struct {
+	// Detail says what the operator has to change; it never holds command output.
+	Detail       string
+	SourceHost   string
+	SourcePort   int
 	Outcome      BackupOutcome
 	DumpPath     string
 	ManifestPath string
@@ -288,8 +295,14 @@ type BackupAction struct {
 	Executor  BinaryExecutor
 	Transport CredentialTransport
 	Validator ArchiveValidator
+	Space     BackupSpaceChecker
 	GOOS      string
 	Timeout   time.Duration
+}
+
+// clientPreparer is a validator that must obtain its client before it can run.
+type clientPreparer interface {
+	Prepare(context.Context) error
 }
 
 type BackupProgressStage uint8
@@ -356,8 +369,17 @@ func (a BackupAction) RunWithProgress(ctx context.Context, plan BackupPlan, prog
 	if plan.container.Image != PostgreSQL11Image || !fullContainerID.MatchString(plan.container.ID) {
 		return backupFailure(BackupPreconditionFailed, stages, BackupStagePreconditions, BackupFailureLegacyContainerInvalid, BackupRemediationPrerequisites)
 	}
-	stages[BackupStagePreconditions].Status = BackupStagePassed
 	emitBackupProgress(progress, BackupProgressPreparing)
+	// The restore needs this client too: without it, stop while nothing is touched.
+	if client, ok := a.Validator.(clientPreparer); ok {
+		if err := client.Prepare(ctx); err != nil {
+			if ctx.Err() != nil {
+				return backupFailure(BackupCancelled, stages, BackupStagePreconditions, BackupFailureCancelled, BackupRemediationRetry)
+			}
+			return backupFailure(BackupPreconditionFailed, stages, BackupStagePreconditions, BackupFailureHelperPrecondition, BackupRemediationHelperImage)
+		}
+	}
+	stages[BackupStagePreconditions].Status = BackupStagePassed
 	staged, err := a.Store.Prepare(ctx, plan.destination)
 	if err != nil {
 		return backupFailure(BackupDestinationFailed, stages, BackupStageDestination, BackupFailureDestination, BackupRemediationDestination)
@@ -377,7 +399,21 @@ func (a BackupAction) RunWithProgress(ctx context.Context, plan BackupPlan, prog
 		return backupFailure(BackupPreconditionFailed, stages, BackupStageCredentials, BackupFailureCredentials, BackupRemediationCredentials)
 	}
 	stages[BackupStageCredentials].Status = BackupStagePassed
-	run, err := BuildHelperDump(HelperDumpRequest{GOOS: plan.goos, Container: plan.container, Config: plan.config, Credential: credential, Timeout: plan.timeout})
+	timeout := plan.timeout
+	if a.Space != nil {
+		size, err := a.Space.Check(ctx, plan.config, credential, plan.destination.Directory())
+		if err != nil {
+			_ = credential.Cleanup()
+			if ctx.Err() != nil {
+				return backupFailure(BackupCancelled, stages, BackupStageDestination, BackupFailureCancelled, BackupRemediationRetry)
+			}
+			refused := backupFailure(BackupPreconditionFailed, stages, BackupStageDestination, BackupFailureDiskSpace, BackupRemediationFreeSpace)
+			refused.Detail = err.Error()
+			return refused
+		}
+		timeout = max(timeout, timeoutFor(size))
+	}
+	run, err := BuildHelperDump(HelperDumpRequest{GOOS: plan.goos, Container: plan.container, Config: plan.config, Credential: credential, Timeout: timeout})
 	if err != nil {
 		_ = credential.Cleanup()
 		return backupFailure(BackupPreconditionFailed, stages, BackupStageDump, BackupFailureHelperPrecondition, BackupRemediationHelperImage)
@@ -434,7 +470,7 @@ func (a BackupAction) RunWithProgress(ctx context.Context, plan BackupPlan, prog
 	}
 	stages[BackupStagePublication].Status = BackupStagePassed
 	keep = true
-	return BackupResult{Outcome: BackupValidated, DumpPath: publication.DumpPath, ManifestPath: publication.ManifestPath, SHA256: publication.SHA256, Size: publication.Size, Stages: stages}
+	return BackupResult{Outcome: BackupValidated, SourceHost: plan.config.Host, SourcePort: plan.config.Port, DumpPath: publication.DumpPath, ManifestPath: publication.ManifestPath, SHA256: publication.SHA256, Size: publication.Size, Stages: stages}
 }
 
 func emitBackupProgress(progress func(BackupProgressStage), stage BackupProgressStage) {

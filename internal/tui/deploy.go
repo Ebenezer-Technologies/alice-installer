@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -25,6 +26,7 @@ type DeployModel struct {
 	files            []string
 	envFile          string
 	selectedServices []string
+	migrating        bool
 	spinner          spinner.Model
 	services         map[string]string // service → last status
 	err              error
@@ -60,7 +62,7 @@ func NewDeployModel(
 func (d DeployModel) Init() tea.Cmd {
 	ch := d.progressCh
 	runCmd := func() tea.Msg {
-		err := d.compose.Up(context.Background(), d.files, d.envFile, d.selectedServices, ch)
+		err := d.up(context.Background(), ch)
 		close(ch)
 		if err != nil {
 			return InstallFailureMsg{Err: err, Stage: "deploy"}
@@ -73,7 +75,7 @@ func (d DeployModel) Init() tea.Cmd {
 // runDeploy is a test helper that executes Up synchronously using a fresh channel.
 func (d DeployModel) runDeploy() tea.Msg {
 	ch := make(chan compose.UpProgressMsg, 64)
-	err := d.compose.Up(context.Background(), d.files, d.envFile, d.selectedServices, ch)
+	err := d.up(context.Background(), ch)
 	close(ch)
 	if err != nil {
 		return InstallFailureMsg{Err: err, Stage: "deploy"}
@@ -91,6 +93,22 @@ func (d DeployModel) drainNext() tea.Cmd {
 		}
 		return msg
 	}
+}
+
+// up deploys. A migration replaces what an earlier attempt left and creates the
+// backend without starting it: the restore starts it, over the legacy data.
+func (d DeployModel) up(ctx context.Context, progress chan<- compose.UpProgressMsg) error {
+	services := d.selectedServices
+	if d.migrating {
+		if err := d.compose.RemoveStoppedNewStack(ctx, d.files, d.envFile); err != nil {
+			return err
+		}
+		services = slices.DeleteFunc(slices.Clone(services), func(service string) bool { return service == compose.BackendService })
+	}
+	if err := d.compose.Up(ctx, d.files, d.envFile, services, progress); err != nil || !d.migrating {
+		return err
+	}
+	return d.compose.CreateService(ctx, d.files, d.envFile, compose.BackendService)
 }
 
 // Update implements tea.Model.
