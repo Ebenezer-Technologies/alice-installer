@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jcaltamar/alice-installer/internal/asterisk"
 	"github.com/jcaltamar/alice-installer/internal/bootstrap"
@@ -727,7 +728,12 @@ func TestRun_UpdateModeUsesComposePullThenUp(t *testing.T) {
 	mustWriteTestFile(t, workspace+"/.env", "WORKSPACE=test\n")
 	mustWriteTestFile(t, workspace+"/docker-compose.yml", "services: {}\n")
 
-	composeFake := &compose.FakeComposeRunner{}
+	composeFake := &compose.FakeComposeRunner{Healths: []compose.ServiceHealth{{Service: "backend", State: "running"}}}
+	runUpdateFn = func(ctx context.Context, cfg update.Config, deps update.Dependencies, out io.Writer) error {
+		cfg.VerifyPollInterval = time.Millisecond
+		return update.Run(ctx, cfg, deps, out)
+	}
+	t.Cleanup(func() { runUpdateFn = update.Run })
 	code := runWithStaleCheck(
 		[]string{"update", "--workspace-dir", workspace},
 		&bytes.Buffer{},

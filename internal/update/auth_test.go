@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jcaltamar/alice-installer/internal/compose"
 	"github.com/jcaltamar/alice-installer/internal/platform"
@@ -41,10 +42,10 @@ func TestRun_OldInstallationGetsAuthValuesBeforeUp(t *testing.T) {
 	dir := t.TempDir()
 	mustWrite(t, dir+"/.env", "WORKSPACE=test\n")
 	mustWrite(t, dir+"/docker-compose.yml", oldCompose)
-	runner := &authWatcher{FakeComposeRunner: &compose.FakeComposeRunner{}, dir: dir}
+	runner := &authWatcher{FakeComposeRunner: &compose.FakeComposeRunner{Healths: healthy}, dir: dir}
 
 	var out bytes.Buffer
-	if err := Run(context.Background(), Config{WorkspaceDir: dir}, Dependencies{Compose: runner, GPU: &platform.FakeGPUDetector{}}, &out); err != nil {
+	if err := Run(context.Background(), Config{WorkspaceDir: dir, VerifyPollInterval: time.Millisecond}, Dependencies{Compose: runner, GPU: &platform.FakeGPUDetector{}}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if len(runner.seen) != 2 || !runner.seen[0] || !runner.seen[1] {

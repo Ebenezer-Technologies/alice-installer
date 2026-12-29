@@ -39,6 +39,7 @@ type ServiceHealth struct {
 	Container string
 	Status    string // Health column: "healthy" | "unhealthy" | "starting" | "none" | ""
 	State     string // Lifecycle: "running" | "exited" | "restarting" | "paused" | "created" | "dead" | ""
+	Restarts  int    // times Docker restarted the container
 }
 
 // IsReady returns true when a service is acceptable for the verify stage.
@@ -392,11 +393,13 @@ type psLine struct {
 	Name    string `json:"Name"`
 	State   string `json:"State"`
 	Health  string `json:"Health"`
+	Labels  string `json:"Labels"`
 }
 
 // HealthStatus runs `docker compose ps --format json` and parses line-delimited JSON.
 func (c *CLICompose) HealthStatus(ctx context.Context, files []string, envFile string) ([]ServiceHealth, error) {
-	args := baseArgs(files, envFile, "ps", "--format", "json")
+	// Without --all an exited service is not listed, so it would go unnoticed.
+	args := baseArgs(files, envFile, "ps", "--all", "--format", "json")
 	stdout, _, err := c.runner.Run(ctx, "docker", args...)
 	if err != nil {
 		return nil, fmt.Errorf("docker compose ps failed: %w", err)
@@ -413,6 +416,10 @@ func (c *CLICompose) HealthStatus(ctx context.Context, files []string, envFile s
 		if jsonErr := json.Unmarshal([]byte(line), &row); jsonErr != nil {
 			return nil, fmt.Errorf("docker compose ps returned malformed output")
 		}
+		// A container left by "compose run" is not a service.
+		if strings.Contains(row.Labels, "com.docker.compose.oneoff=True") {
+			continue
+		}
 		statuses = append(statuses, ServiceHealth{
 			Service:   row.Service,
 			Container: row.Name,
@@ -422,6 +429,9 @@ func (c *CLICompose) HealthStatus(ctx context.Context, files []string, envFile s
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("docker compose ps output unreadable")
+	}
+	if err := c.addRestarts(ctx, statuses); err != nil {
+		return nil, err
 	}
 	return statuses, nil
 }

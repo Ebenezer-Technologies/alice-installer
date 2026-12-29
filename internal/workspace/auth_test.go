@@ -283,6 +283,61 @@ func TestEnsureAuthFilesFailedWriteLeavesNothing(t *testing.T) {
 	})
 }
 
+func TestPrepareAuthWithOtherOverrideNames(t *testing.T) {
+	lines := "services:\n  backend:\n    env_file: backend-auth.conf\n  websocket:\n    env_file: websocket-auth.conf\n"
+	for _, name := range []string{"compose.override.yml", "compose.override.yaml", "docker-compose.override.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			put(t, dir, "docker-compose.yml", oldCompose)
+			put(t, dir, name, "services:\n  web:\n    image: mine\n")
+			resolved := ResolvedArtifacts{BaseFile: filepath.Join(dir, "docker-compose.yml")}
+			_, _, err := PrepareAuth([]string{resolved.BaseFile}, resolved)
+			if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "env_file") {
+				t.Fatalf("err = %v, want it to name %s", err, name)
+			}
+			if len(snapshot(t, dir)) != 2 {
+				t.Fatal("something was created")
+			}
+
+			put(t, dir, name, lines)
+			files, _, err := PrepareAuth([]string{resolved.BaseFile}, resolved)
+			if err != nil || !slices.Equal(files, []string{resolved.BaseFile, filepath.Join(dir, name)}) {
+				t.Fatalf("files = %v, err = %v", files, err)
+			}
+			if _, ok := snapshot(t, dir)["docker-compose.override.yml"]; ok {
+				t.Fatal("a second override was written")
+			}
+		})
+	}
+}
+
+func TestEnsureAuthFilesRejectsValuesComposeWouldChange(t *testing.T) {
+	for _, bad := range []string{"$", `"`, "'", " ", "#"} {
+		for _, tt := range []struct{ key, old, file string }{
+			{"JWT_SECRET", testJWT, "backend-auth.conf"},
+			{"ALICE_SERVICE_TOKEN", testToken, "backend-auth.conf"},
+			{"ALICE_SERVICE_TOKEN", testToken, "websocket-auth.conf"},
+		} {
+			dir := t.TempDir()
+			content := testSocket
+			if tt.file == "backend-auth.conf" {
+				content = testBackend
+			}
+			put(t, dir, tt.file, strings.Replace(content, tt.old, "private-part"+bad+tt.old, 1))
+			_, err := EnsureAuthFiles(dir, false)
+			if err == nil || !strings.Contains(err.Error(), tt.key+" must not contain") || !strings.Contains(err.Error(), filepath.Join(dir, tt.file)) {
+				t.Fatalf("%q in %s of %s: err = %v", bad, tt.key, tt.file, err)
+			}
+			if strings.Contains(err.Error(), "private-part") || strings.Contains(err.Error(), tt.old) {
+				t.Fatal("the error shows the value")
+			}
+			if len(snapshot(t, dir)) != 1 {
+				t.Fatal("something was created")
+			}
+		}
+	}
+}
+
 func TestPrepareAuth(t *testing.T) {
 	foreign := "services:\n  backend:\n    env_file: backend-auth.conf\n  websocket:\n    env_file:\n      - path: ./websocket-auth.conf\n"
 	for _, tt := range []struct {

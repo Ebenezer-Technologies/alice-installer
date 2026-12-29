@@ -3,6 +3,7 @@ package update
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jcaltamar/alice-installer/internal/compose"
 	"github.com/jcaltamar/alice-installer/internal/platform"
@@ -12,8 +13,8 @@ func TestActionPreservesUpdateContract(t *testing.T) {
 	workspace := t.TempDir()
 	mustWrite(t, workspace+"/.env", "WORKSPACE=test\n")
 	mustWrite(t, workspace+"/docker-compose.yml", "services: {}\n")
-	composeFake := &compose.FakeComposeRunner{}
-	action := Action{Config: Config{WorkspaceDir: workspace}, Dependencies: Dependencies{Compose: composeFake, GPU: &platform.FakeGPUDetector{}}}
+	composeFake := &compose.FakeComposeRunner{Healths: healthy}
+	action := Action{Config: Config{WorkspaceDir: workspace, VerifyPollInterval: time.Millisecond}, Dependencies: Dependencies{Compose: composeFake, GPU: &platform.FakeGPUDetector{}}}
 	if err := action.Run(context.Background()); err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}

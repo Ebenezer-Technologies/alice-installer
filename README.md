@@ -59,6 +59,7 @@ Update mode is non-interactive. It reuses `docker-compose.yml` and `.env` from t
 
 1. `docker compose pull`
 2. `docker compose up -d`
+3. waits until every service stays ready, without restarting, for a 15 second window; otherwise it fails and names the service and how to read its log
 
 If `.env` or `docker-compose.yml` are missing, update exits with an actionable error instead of falling back to install flows.
 

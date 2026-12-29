@@ -21,6 +21,8 @@ const (
 	backendAuthFile  = "backend-auth.conf"
 	socketAuthFile   = "websocket-auth.conf"
 	authOverrideFile = "docker-compose.override.yml"
+	// Compose rewrites these, and its warning quotes part of the value.
+	unsafeInValue = "$\"'# \t"
 
 	authOverride = `# Created by the automatic deploy of the backend (alice-autodeploy).
 # docker compose loads this file by itself, together with docker-compose.yml.
@@ -56,6 +58,9 @@ func EnsureAuthFiles(dir string, replacesLegacy bool) ([]string, error) {
 		if len(backend["JWT_SECRET"]) < 32 || len(backend["ALICE_SERVICE_TOKEN"]) < 16 {
 			return nil, fmt.Errorf("%s needs JWT_SECRET (32 characters or more) and ALICE_SERVICE_TOKEN (16 or more)", backendPath)
 		}
+		if err := checkCharacters(backendPath, backend, "JWT_SECRET", "ALICE_SERVICE_TOKEN"); err != nil {
+			return nil, err
+		}
 		if _, ok := backend["ALICE_INGEST_AUTH"]; !ok {
 			return nil, fmt.Errorf("%s has no ALICE_INGEST_AUTH= line: add ALICE_INGEST_AUTH=warn to it", backendPath)
 		}
@@ -63,6 +68,9 @@ func EnsureAuthFiles(dir string, replacesLegacy bool) ([]string, error) {
 	if hasSocket {
 		if len(socket["ALICE_SERVICE_TOKEN"]) < 16 {
 			return nil, fmt.Errorf("%s needs ALICE_SERVICE_TOKEN (16 characters or more)", socketPath)
+		}
+		if err := checkCharacters(socketPath, socket, "ALICE_SERVICE_TOKEN"); err != nil {
+			return nil, err
 		}
 		if hasBackend && socket["ALICE_SERVICE_TOKEN"] != backend["ALICE_SERVICE_TOKEN"] {
 			return nil, fmt.Errorf("ALICE_SERVICE_TOKEN is not the same in %s and %s", backendPath, socketPath)
@@ -114,26 +122,35 @@ func EnsureAuthFiles(dir string, replacesLegacy bool) ([]string, error) {
 	return created, nil
 }
 
+func checkCharacters(path string, values map[string]string, keys ...string) error {
+	for _, key := range keys {
+		if strings.ContainsAny(values[key], unsafeInValue) {
+			return fmt.Errorf("%s: %s must not contain $, quotes, spaces or #", path, key)
+		}
+	}
+	return nil
+}
+
 // PrepareAuth readies an installed workspace before compose touches containers.
 // It returns the compose files to use and the paths it created. A compose file
 // installed without the env_file lines is left as it is: the override adds them.
 func PrepareAuth(files []string, resolved ResolvedArtifacts) ([]string, []string, error) {
 	dir := filepath.Dir(resolved.BaseFile)
-	override := filepath.Join(dir, authOverrideFile)
 
 	lacking, err := servicesWithoutAuthFile(resolved.BaseFile)
 	if err != nil {
 		return nil, nil, err
 	}
-	writeOverride := false
+	override, writeOverride := filepath.Join(dir, authOverrideFile), false
 	if len(lacking) > 0 {
-		_, err := os.Stat(override)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
+		existing, err := loadedOverride(dir)
+		if err != nil {
+			return nil, nil, err
+		}
+		if existing == "" {
 			writeOverride = true
-		case err != nil:
-			return nil, nil, fmt.Errorf("cannot read %s: %w", override, err)
-		default:
+		} else {
+			override = existing
 			services, err := readServices(override)
 			if err != nil {
 				return nil, nil, err
@@ -161,6 +178,22 @@ func PrepareAuth(files []string, resolved ResolvedArtifacts) ([]string, []string
 		files = append(files, override)
 	}
 	return files, created, nil
+}
+
+// loadedOverride returns the override compose loads by itself in dir, if any:
+// the first of these names that exists.
+func loadedOverride(dir string) (string, error) {
+	for _, name := range []string{"compose.override.yml", "compose.override.yaml", authOverrideFile, "docker-compose.override.yaml"} {
+		path := filepath.Join(dir, name)
+		_, err := os.Stat(path)
+		if err == nil {
+			return path, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("cannot read %s: %w", path, err)
+		}
+	}
+	return "", nil
 }
 
 type composeServices map[string]struct {

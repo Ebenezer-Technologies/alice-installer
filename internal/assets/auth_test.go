@@ -9,6 +9,25 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// The image's first start runs a temporary server that answers on the unix socket only.
+func TestDockerComposeYAML_PostgresHealthcheckGoesOverTCP(t *testing.T) {
+	var compose struct {
+		Services map[string]struct {
+			Healthcheck struct {
+				Test any `yaml:"test"`
+			} `yaml:"healthcheck"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(assets.DockerComposeYAML, &compose); err != nil {
+		t.Fatal(err)
+	}
+	test, _ := compose.Services["postgresql-master"].Healthcheck.Test.([]any)
+	at := slices.Index(test, any("-h"))
+	if at < 0 || at+1 >= len(test) || test[at+1] != "127.0.0.1" {
+		t.Fatalf("healthcheck = %v, want pg_isready over TCP (-h 127.0.0.1)", test)
+	}
+}
+
 func TestDockerComposeYAML_AuthValuesComeFromPrivateFiles(t *testing.T) {
 	var compose struct {
 		Services map[string]struct {

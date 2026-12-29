@@ -70,7 +70,8 @@ The installer keeps these private files (mode `0600`) in the workspace directory
 
 - Install, update, restart and legacy migration create the missing ones. An existing file is never changed. If a required value is missing or invalid, or a file is readable by others, the command stops before touching containers and says what to fix.
 - `ALICE_INGEST_AUTH` starts in `warn`. `ALICE_MEDIA_AUTH` starts in `enforce` on a new installation, and in `warn` over an existing or legacy one, because screens already open still run the old web.
-- A compose file installed by an older installer has no `env_file` lines. Update and restart leave it as it is and add `docker-compose.override.yml`, which gives the files to the containers. If you already have an override without those lines, the command stops and names the line to add. To run compose by hand with `-f`, include the override too.
+- A compose file installed by an older installer has no `env_file` lines. Update and restart leave it as it is and add `docker-compose.override.yml`, which gives the files to the containers. If you already have an override without those lines (`compose.override.yml`, `compose.override.yaml`, `docker-compose.override.yml` or `docker-compose.override.yaml`), the command stops and names the line to add. To run compose by hand with `-f`, include the override too.
+- `JWT_SECRET` and `ALICE_SERVICE_TOKEN` must not contain `$`, quotes, spaces or `#`, because compose would change them; the command stops if they do. The generated values are hexadecimal. The values shared with a cloud must be like that too.
 - `restart` does not give running containers new values. Run `alice-installer update`.
 - **Back up both files with the rest of the installation**, in a place as protected as the server. New values log every user out.
 
@@ -192,6 +193,22 @@ chmod +x alice-installer
 - `/opt/alice-media/docker-compose.yml`
 
 Then it performs `docker compose pull` followed by `docker compose up -d` using those exact files.
+
+### Health check at the end
+
+Install and `update` end well only when every service stays ready, without restarting, for a 15 second window. Otherwise they fail and name each service with the command to read its log, for example `sudo docker logs alice_backend`. `restart` does not check this.
+
+### Going back to the previous installer
+
+If the workspace still has the compose file of an older installer (no `env_file` lines), do **not** run the previous installer's `update`: it ignores `docker-compose.override.yml`, the backend restarts in a loop and the command still ends well. Go back with the new installer's `update`, or run this in the workspace folder:
+
+```sh
+sudo docker compose up -d
+```
+
+That command does not add the GPU overlay; on a GPU server use the new installer's `update`.
+
+An older installer with the new images leaves no backend, so always update the installer first.
 
 ### In-place service restart (no image refresh)
 

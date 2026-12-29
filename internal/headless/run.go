@@ -324,53 +324,17 @@ func Run(ctx context.Context, cfg Config, deps Dependencies, out io.Writer) erro
 		// 6. Verify
 		// ------------------------------------------------------------------
 		logf(out, "verify", "waiting for services to become healthy…")
-		healthPollInterval := cfg.VerifyPollInterval
-		if healthPollInterval == 0 {
-			healthPollInterval = 3 * time.Second
-		}
 		healthTimeout := cfg.VerifyTimeout
 		if healthTimeout == 0 {
 			healthTimeout = 60 * time.Second
 		}
-		deadline := time.Now().Add(healthTimeout)
-		for time.Now().Before(deadline) {
-			statuses, healthErr := deps.Compose.HealthStatus(ctx, composeFiles, envPath)
-			if healthErr != nil {
-				logf(out, "verify", "health check error: %v — retrying", healthErr)
-				time.Sleep(healthPollInterval)
-				continue
-			}
-
-			allReady := true
-			var unhealthy []string
-			for _, s := range statuses {
-				if !compose.IsReady(s) {
-					allReady = false
-					label := fmt.Sprintf("%s(%s/%s)", s.Service, s.Status, s.State)
-					unhealthy = append(unhealthy, label)
-				}
-			}
-
-			if allReady && len(statuses) > 0 {
-				logf(out, "verify", "all %d services healthy", len(statuses))
-				return nil
-			}
-
-			logf(out, "verify", "not yet healthy: %s — retrying in %s", strings.Join(unhealthy, ", "), healthPollInterval)
-			time.Sleep(healthPollInterval)
+		services, err := compose.WaitStable(ctx, deps.Compose, composeFiles, envPath, cfg.VerifyPollInterval, healthTimeout,
+			func(message string) { logf(out, "verify", "%s", message) })
+		if err != nil {
+			return fmt.Errorf("verify: %w", err)
 		}
-
-		// Timeout: gather final state for error message.
-		statuses, _ := deps.Compose.HealthStatus(ctx, composeFiles, envPath)
-		var unhealthy []string
-		for _, s := range statuses {
-			if !compose.IsReady(s) {
-				label := fmt.Sprintf("%s(%s/%s)", s.Service, s.Status, s.State)
-				unhealthy = append(unhealthy, label)
-			}
-		}
-		return fmt.Errorf("verify: timed out waiting for healthy services after %s; unhealthy: %s",
-			healthTimeout, strings.Join(unhealthy, ", "))
+		logf(out, "verify", "all %d services healthy", services)
+		return nil
 	}
 
 	logf(out, "done", "env files written; deploy skipped (--deploy=false)")
