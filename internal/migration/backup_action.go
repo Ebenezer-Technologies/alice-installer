@@ -399,8 +399,10 @@ func (a BackupAction) RunWithProgress(ctx context.Context, plan BackupPlan, prog
 		return backupFailure(BackupPreconditionFailed, stages, BackupStageCredentials, BackupFailureCredentials, BackupRemediationCredentials)
 	}
 	stages[BackupStageCredentials].Status = BackupStagePassed
+	timeout := plan.timeout
 	if a.Space != nil {
-		if err := a.Space.Check(ctx, plan.config, credential, plan.destination.Directory()); err != nil {
+		size, err := a.Space.Check(ctx, plan.config, credential, plan.destination.Directory())
+		if err != nil {
 			_ = credential.Cleanup()
 			if ctx.Err() != nil {
 				return backupFailure(BackupCancelled, stages, BackupStageDestination, BackupFailureCancelled, BackupRemediationRetry)
@@ -409,8 +411,9 @@ func (a BackupAction) RunWithProgress(ctx context.Context, plan BackupPlan, prog
 			refused.Detail = err.Error()
 			return refused
 		}
+		timeout = max(timeout, timeoutFor(size))
 	}
-	run, err := BuildHelperDump(HelperDumpRequest{GOOS: plan.goos, Container: plan.container, Config: plan.config, Credential: credential, Timeout: plan.timeout})
+	run, err := BuildHelperDump(HelperDumpRequest{GOOS: plan.goos, Container: plan.container, Config: plan.config, Credential: credential, Timeout: timeout})
 	if err != nil {
 		_ = credential.Cleanup()
 		return backupFailure(BackupPreconditionFailed, stages, BackupStageDump, BackupFailureHelperPrecondition, BackupRemediationHelperImage)

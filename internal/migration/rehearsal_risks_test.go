@@ -141,7 +141,7 @@ func TestDatabaseSpaceCheckAddsUpWhatEachFileSystemNeeds(t *testing.T) {
 			credential := replacementCredential(t)
 			defer credential.Cleanup()
 			executor := &spaceExecutor{size: fmt.Sprintf("%d\n", int64(10)<<30), root: "/var/lib/docker\n", df: tt.df}
-			err := DatabaseSpaceCheck{Executor: executor}.Check(context.Background(), testProcessConfig(""), credential, "/opt/alice/backups")
+			_, err := DatabaseSpaceCheck{Executor: executor}.Check(context.Background(), testProcessConfig(""), credential, "/opt/alice/backups")
 			if tt.want == nil {
 				if err != nil {
 					t.Fatalf("Check() error = %v", err)
@@ -162,7 +162,9 @@ func TestDatabaseSpaceCheckAddsUpWhatEachFileSystemNeeds(t *testing.T) {
 
 type spaceFunc func() error
 
-func (f spaceFunc) Check(context.Context, ResolvedConfig, CredentialFile, string) error { return f() }
+func (f spaceFunc) Check(context.Context, ResolvedConfig, CredentialFile, string) (int64, error) {
+	return 0, f()
+}
 
 func TestBackupActionStopsBeforeTheDumpWhenSpaceIsShort(t *testing.T) {
 	destination := filepath.Join(secureTempDir(t), "backups")

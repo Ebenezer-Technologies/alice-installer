@@ -88,7 +88,7 @@ func TestTheContainerIsRemovedOnlyAfterASuccessfulMigration(t *testing.T) {
 		t.Fatalf("events = %v, err = %v", events, err)
 	}
 	events = events[:0]
-	if err := coordinator.CompleteSuccess(lease); err != nil || strings.Join(events, ",") != "remove" {
+	if err := coordinator.CompleteSuccess(lease); err != nil || strings.Join(events, ",") != "disable-restart,pm2-save,remove" {
 		t.Fatalf("success events = %v, err = %v", events, err)
 	}
 
@@ -109,8 +109,8 @@ func TestTheContainerIsRemovedOnlyAfterASuccessfulMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	container.applyErr = errors.New("rm failed")
-	if err := coordinator.CompleteSuccess(lease); !errors.Is(err, ErrLegacyContainerNotRemoved) {
-		t.Fatalf("CompleteSuccess() = %v", err)
+	if err := coordinator.CompleteSuccess(lease); err != nil || len(lease.Retirement.Pending) != 1 {
+		t.Fatalf("CompleteSuccess() = %v, %+v", err, lease.Retirement)
 	}
 }
 

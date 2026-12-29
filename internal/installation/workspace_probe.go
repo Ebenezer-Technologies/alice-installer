@@ -28,6 +28,9 @@ func (p WorkspaceProbe) Probe(context.Context) ProbeResult {
 	if filesystem == nil {
 		filesystem = osFS{}
 	}
+	if _, err := filesystem.Stat(workspace.MigrationMarkerPath(p.WorkspaceDir)); err == nil {
+		return workspaceResult(PresencePresent, EvidenceMigrationUnfinished, "a migration wrote this workspace and did not finish", "")
+	}
 	paths := workspace.RequiredArtifactPaths(p.WorkspaceDir)
 	infos := []struct {
 		path string

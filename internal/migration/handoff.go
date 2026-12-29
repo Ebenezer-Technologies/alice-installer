@@ -18,7 +18,15 @@ type PreInstallMigrationCoordinator struct {
 	Final           FinalBackup
 	RecoveryContext func() (context.Context, context.CancelFunc)
 }
+
+// Retirement says what was done so that the old system stays off after a reboot.
+type Retirement struct {
+	RestartPolicy string   // the policy the old container had
+	Pending       []string // commands left to run by hand
+}
+
 type PreInstallMigrationLease struct {
+	Retirement Retirement
 	// Final is the copy to restore, taken with no writers left.
 	Final       BackupRef
 	owner       *PreInstallMigrationCoordinator
@@ -105,16 +113,35 @@ func (c *PreInstallMigrationCoordinator) restartAfterFailedCopy(quiescence insta
 	return nil, failed
 }
 
-// CompleteSuccess removes the old container when that was chosen.
+// CompleteSuccess keeps the old system off after a reboot and removes its
+// container when that was chosen. The migration stays good if a step fails: the
+// command is left in lease.Retirement.
 func (c *PreInstallMigrationCoordinator) CompleteSuccess(lease *PreInstallMigrationLease) error {
-	_, first, err := c.consume(lease)
-	if err != nil || !first || lease.pm2Only || lease.disposition != DispositionRemove {
+	quiescence, first, err := c.consume(lease)
+	if err != nil || !first || lease.pm2Only {
 		return err
 	}
-	ctx, cancel := c.recoveryContext()
-	defer cancel()
-	if _, err := c.Container.Apply(ctx, lease.containerID, DispositionRemove); err != nil {
-		return ErrLegacyContainerNotRemoved
+	step := func(command string, run func(context.Context) error) {
+		ctx, cancel := c.recoveryContext()
+		defer cancel()
+		if run(ctx) != nil {
+			lease.Retirement.Pending = append(lease.Retirement.Pending, command)
+		}
+	}
+	step("sudo docker update --restart=no "+LegacyPostgreSQLMasterName, func(ctx context.Context) error {
+		policy, err := c.Container.DisableRestart(ctx, lease.containerID)
+		lease.Retirement.RestartPolicy = policy
+		return err
+	})
+	// Only when something was stopped here: saving otherwise could drop saved entries.
+	if len(quiescence.Processes) > 0 {
+		step("sudo pm2 save", c.PM2.Save)
+	}
+	if lease.disposition == DispositionRemove {
+		step("sudo docker rm "+LegacyPostgreSQLMasterName, func(ctx context.Context) error {
+			_, err := c.Container.Apply(ctx, lease.containerID, DispositionRemove)
+			return err
+		})
 	}
 	return nil
 }

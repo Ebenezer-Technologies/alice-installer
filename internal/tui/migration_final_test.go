@@ -62,17 +62,6 @@ func TestRemoveOptionKeepsTheContainerUntilSuccess(t *testing.T) {
 	}
 }
 
-func TestContainerNotRemovedStillReportsSuccess(t *testing.T) {
-	m := NewModel(buildTestDeps())
-	m.state = StateMigrationSuccess
-	updated, _ := m.Update(MigrationSuccessCompletedMsg{Err: migration.ErrLegacyContainerNotRemoved})
-	m = updated.(Model)
-	view := m.View()
-	if m.state != StateResult || !strings.Contains(view, "Installation complete") || !strings.Contains(view, "sudo docker rm postgres_postgresql-master_1") {
-		t.Fatalf("state = %v, view = %q", m.state, view)
-	}
-}
-
 type countingValidator struct{ calls *int }
 
 func (v countingValidator) Validate() tea.Cmd {

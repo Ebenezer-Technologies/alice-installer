@@ -2,7 +2,6 @@ package migration
 
 import (
 	"context"
-	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -26,9 +25,6 @@ type FinalBackupError struct{ Code, Detail string }
 
 func (e FinalBackupError) Error() string { return e.Code + ": " + e.Detail }
 
-// ErrLegacyContainerNotRemoved leaves a successful migration with the old container stopped.
-var ErrLegacyContainerNotRemoved = errors.New("legacy container was not removed")
-
 // FinalLegacyBackup takes the final copy with the action that took the first.
 type FinalLegacyBackup struct {
 	Action      BackupAction
@@ -50,6 +46,7 @@ func (f FinalLegacyBackup) Take(ctx context.Context, first BackupRef) (BackupRef
 	}
 	action := f.Action
 	action.Space = nil // the first copy measured the room for this one
+	action.Timeout = max(action.Timeout, timeoutFor(first.Size))
 	plan, err := action.Preflight(ctx, BackupRequest{Destination: f.Destination, ConfigEnvironment: string(first.Environment)})
 	if err != nil {
 		return failed(BackupPreflightFailureResult(err).FailureCode.String())

@@ -2,6 +2,7 @@ package installation
 
 import (
 	"context"
+	"slices"
 	"sort"
 )
 
@@ -35,6 +36,7 @@ const (
 	EvidenceLegacyDirectoryInvalid
 	EvidenceLegacyDirectoryUnreadable
 	EvidenceLegacyDirectoryUnsupported
+	EvidenceMigrationUnfinished
 )
 
 // Evidence is safe to display: it never contains artifact contents or process metadata.
@@ -97,7 +99,10 @@ func Classify(current, legacy ProbeResult) Detection {
 		return evidence[i].Path < evidence[j].Path
 	})
 	state := StateUnknown
+	unfinished := slices.ContainsFunc(current.Evidence, func(e Evidence) bool { return e.Kind == EvidenceMigrationUnfinished })
 	switch {
+	case unfinished && legacy.Presence == PresencePresent:
+		state = StateLegacyPM2
 	case current.Presence == PresenceUncertain || legacy.Presence == PresenceUncertain:
 		state = StateUnknown
 	case current.Presence == PresencePresent && legacy.Presence == PresencePresent:

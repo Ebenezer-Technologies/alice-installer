@@ -167,6 +167,9 @@ func BuildTargetReplacement(request TargetReplacementRequest) (ReplacementPlan, 
 	if timeout == 0 {
 		timeout = defaultProcessTimeout
 	}
+	if info, err := os.Stat(request.DumpPath); err == nil && request.Timeout == 0 {
+		timeout = timeoutFor(info.Size())
+	}
 	common := replacementCommon(request.Credential, request.DumpPath)
 	maintenance := []string{"--host=" + request.Config.Host, fmt.Sprintf("--port=%d", request.Config.Port), "--username=" + request.Config.User, "--no-password"}
 	return ReplacementPlan{

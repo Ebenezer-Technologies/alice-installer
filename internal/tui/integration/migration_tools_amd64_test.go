@@ -18,7 +18,7 @@ func TestMigrationClientTools(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("Docker CLI is unavailable")
 	}
-	cmd := exec.Command("go", "test", "-tags=integration", "-count=1", "-run", "^TestMigration(ClientTools|RecoveryAndImages)Integration$", "./internal/migration/")
+	cmd := exec.Command("go", "test", "-tags=integration", "-count=1", "-run", "^TestMigration(ClientTools|RecoveryAndImages|Reboot)Integration$", "./internal/migration/")
 	cmd.Dir = repoRoot(t)
 	cmd.Env = append(os.Environ(), "ALICE_MIGRATION_INTEGRATION=1")
 	if out, err := cmd.CombinedOutput(); err != nil {

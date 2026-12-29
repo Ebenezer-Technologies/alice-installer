@@ -169,6 +169,7 @@ type Model struct {
 	migrationRecoveryCode        string
 	recoveryRan                  bool
 	backupAuthPending            bool
+	migrationPlanning            bool
 	recoveryTargets              []migration.PM2Target
 	newStackStopFailed           bool
 	migrationDiagnostic          *installation.PM2ObservationDiagnostic
@@ -267,9 +268,15 @@ func safeErrorClass(err error) string {
 func (m *Model) applyMigrationPortPolicy() {
 	var exemptTCP, exemptUDP map[int]struct{}
 	var legacyPorts map[int]string
-	if m.hasLiveMigrationLease() {
+	if m.hasLiveMigrationLease() || m.migrationPlanning {
 		exemptTCP, exemptUDP = ports.MigrationPortExemptions()
 		legacyPorts, _ = m.deps.Compose.LegacyServicePorts(context.Background())
+	}
+	if m.migrationPlanning {
+		// Still held by the old system, and freed by stopping it.
+		for _, port := range []int{8080, 9090, 4550, m.backupResult.SourcePort} {
+			exemptTCP[port] = struct{}{}
+		}
 	}
 	m.deps.PreflightCoordinator.ExemptTCPPorts = exemptTCP
 	m.deps.PreflightCoordinator.ExemptUDPPorts = exemptUDP
@@ -667,13 +674,13 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			m.state = StateMigrationRemoveConfirm
 			return m, nil
 		}
-		return m.authorizeMigrationQuiescence()
+		return m.beginMigrationQuestions()
 
 	case MigrationRemoveConfirmedMsg:
 		if m.state != StateMigrationRemoveConfirm || m.containerDisposition != migration.DispositionRemove {
 			return m, nil
 		}
-		return m.authorizeMigrationQuiescence()
+		return m.beginMigrationQuestions()
 
 	case MigrationQuiescenceCompletedMsg:
 		if m.state != StateMigrationQuiescence {
@@ -723,10 +730,13 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		// Removal waits for the end of a successful migration.
 		dispositionCode := migration.DispositionStoppedCode
 		m.log(runlog.Event{Event: "container-disposition", Stage: "quiescence", Status: "verified", Code: dispositionCode, Fields: runlog.Fields{Verified: boolPtr(true)}})
-		m.migrationPending = true
+		m.migrationPlanning, m.migrationPending = false, true
 		m.applyMigrationPortPolicy()
-		m.state = StatePreflight
-		return m, m.preflight.Init()
+		if taken := m.takenPorts(); len(taken) > 0 {
+			m.originalFailure = &InstallFailureMsg{Err: taken, Stage: "migration-port-check"}
+			return m.beginMigrationRecovery()
+		}
+		return m.startEnvWrite()
 
 	case MigrationRecoveryCompletedMsg:
 		if m.state != StateMigrationRecovery {
@@ -757,15 +767,17 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		m.migrationLease = nil
 		m.migrationPending = false
 		m.applyMigrationPortPolicy()
-		if errors.Is(msg.Err, migration.ErrLegacyContainerNotRemoved) {
-			msg.Success.Warning = "The old PostgreSQL container is stopped but could not be removed: sudo docker rm " + migration.LegacyPostgreSQLMasterName
-			msg.Err = nil
-		}
 		if msg.Err != nil {
 			m.migrationRecoveryCode = "pm2-lease-completion-failed"
 			m.state = StateMigrationResult
 			return m, nil
 		}
+		msg.Success.Note, msg.Success.Warning = m.retirementLines(msg.Retirement)
+		status := "done"
+		if len(msg.Retirement.Pending) > 0 {
+			status = "pending"
+		}
+		m.log(runlog.Event{Event: "legacy-retirement", Stage: "success", Status: status, Code: "restart-policy-" + msg.Retirement.RestartPolicy})
 		m.state = StateResult
 		m.result = NewResultModel(m.deps.Theme, &msg.Success, nil)
 		return m, nil
@@ -883,32 +895,10 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 	case PortsConfirmedMsg:
 		m.confirmedPorts = msg.FinalPorts
 		m.composeServices = selectedComposeServices(msg.ExcludedServices)
-		m.state = StateEnvWrite
-		// Build the envgen.Input from accumulated state.
-		envInput := envgen.Input{
-			Workspace:        m.workspaceName,
-			Arch:             m.deps.Arch.Detect(),
-			Ports:            portsConfigFromMap(m.confirmedPorts),
-			GeneratePassword: true,
+		if m.migrationPlanning {
+			return m.authorizeMigrationQuiescence()
 		}
-		if m.optionalPackages[OptionalPackageAsterisk] {
-			envInput.Asterisk = m.asteriskOptions.AMI
-		}
-		workspaceDir := m.deps.WorkspaceDir
-		if workspaceDir == "" {
-			workspaceDir = m.deps.MediaDir // fallback for tests that don't set WorkspaceDir
-		}
-		envTarget := filepath.Join(workspaceDir, ".env")
-		m.envwrite = NewEnvWriteModel(
-			m.deps.Theme,
-			m.deps.Envgen,
-			m.deps.Writer,
-			m.deps.Assets,
-			envTarget,
-			envInput,
-		)
-		m.envwrite.replacesLegacy = m.migrationPending
-		return m, m.envwrite.Init()
+		return m.startEnvWrite()
 
 	case EnvWrittenMsg:
 		m.envPath = msg.Path
@@ -940,6 +930,7 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 	case DeployStartedMsg:
 		m.state = StateDeploy
 		m.deploy = NewDeployModel(m.deps.Theme, m.deps.Compose, m.composeFiles, m.envPath, m.composeServices)
+		m.deploy.migrating = m.hasLiveMigrationLease()
 		return m, m.deploy.Init()
 
 	case DeployCompleteMsg:
@@ -1122,6 +1113,43 @@ func (m Model) startBackup() (Model, tea.Cmd) {
 		return BackupCompletedMsg{Result: m.deps.LegacyBackupAction.Run(ctx, m.backupPlan)}
 	}
 	return m, tea.Batch(run, m.backupSpinner.Tick, backupElapsedTick(), waitBackupProgress(progress))
+}
+
+func (m Model) startEnvWrite() (Model, tea.Cmd) {
+	m.state = StateEnvWrite
+	// Build the envgen.Input from accumulated state.
+	envInput := envgen.Input{
+		Workspace:        m.workspaceName,
+		Arch:             m.deps.Arch.Detect(),
+		Ports:            portsConfigFromMap(m.confirmedPorts),
+		GeneratePassword: true,
+	}
+	if m.optionalPackages[OptionalPackageAsterisk] {
+		envInput.Asterisk = m.asteriskOptions.AMI
+	}
+	workspaceDir := m.deps.WorkspaceDir
+	if workspaceDir == "" {
+		workspaceDir = m.deps.MediaDir // fallback for tests that don't set WorkspaceDir
+	}
+	envTarget := filepath.Join(workspaceDir, ".env")
+	m.envwrite = NewEnvWriteModel(
+		m.deps.Theme,
+		m.deps.Envgen,
+		m.deps.Writer,
+		m.deps.Assets,
+		envTarget,
+		envInput,
+	)
+	m.envwrite.replacesLegacy = m.migrationPending
+	return m, m.envwrite.Init()
+}
+
+// workspaceDir is where the installer writes; MediaDir covers tests without one.
+func (m Model) workspaceDir() string {
+	if m.deps.WorkspaceDir != "" {
+		return m.deps.WorkspaceDir
+	}
+	return m.deps.MediaDir
 }
 
 // startPull goes straight on in a migration: its images were pulled and checked

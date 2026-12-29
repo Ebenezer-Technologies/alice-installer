@@ -114,6 +114,18 @@ func (f *FakeComposeRunner) StopNewStack(context.Context, []string, string) erro
 	return nil
 }
 
+// RemoveStoppedNewStack records the call.
+func (f *FakeComposeRunner) RemoveStoppedNewStack(context.Context, []string, string) error {
+	f.CallOrder = append(f.CallOrder, "remove-stopped")
+	return nil
+}
+
+// CreateService records the call.
+func (f *FakeComposeRunner) CreateService(_ context.Context, _ []string, _, service string) error {
+	f.CallOrder = append(f.CallOrder, "create:"+service)
+	return nil
+}
+
 // MissingImages returns Missing.
 func (f *FakeComposeRunner) MissingImages(_ context.Context, _ []string, _ string, services []string) ([]string, error) {
 	f.CallOrder = append(f.CallOrder, "check-images")

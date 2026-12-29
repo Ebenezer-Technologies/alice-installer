@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/jcaltamar/alice-installer/internal/installation"
 	"github.com/jcaltamar/alice-installer/internal/migration"
 	"github.com/jcaltamar/alice-installer/internal/runlog"
+	"github.com/jcaltamar/alice-installer/internal/workspace"
 )
 
 // MigrationHandoff owns the PM2 lease outside the TUI policy layer.
@@ -35,8 +37,9 @@ type MigrationRecoveryCompletedMsg struct {
 }
 
 type MigrationSuccessCompletedMsg struct {
-	Success InstallSuccessMsg
-	Err     error
+	Retirement migration.Retirement
+	Success    InstallSuccessMsg
+	Err        error
 }
 
 // MigrationAbandonedMsg is the explicit terminal signal for a migration that
@@ -128,13 +131,20 @@ func (m Model) beginAuthorizedMigrationRecovery() (Model, tea.Cmd) {
 
 func (m Model) completeMigrationSuccess(success InstallSuccessMsg) tea.Cmd {
 	handoff, lease := m.deps.MigrationHandoff, m.migrationLease
+	marker := workspace.MigrationMarkerPath(m.workspaceDir())
 	return func() (msg tea.Msg) {
 		defer func() {
 			if recover() != nil {
 				msg = MigrationSuccessCompletedMsg{Success: success, Err: errors.New("migration completion failed")}
 			}
 		}()
-		return MigrationSuccessCompletedMsg{Success: success, Err: handoff.CompleteSuccess(lease)}
+		err := handoff.CompleteSuccess(lease)
+		if err == nil {
+			if removeErr := os.Remove(marker); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+				lease.Retirement.Pending = append(lease.Retirement.Pending, "rm "+marker)
+			}
+		}
+		return MigrationSuccessCompletedMsg{Success: success, Err: err, Retirement: lease.Retirement}
 	}
 }
 
@@ -274,7 +284,8 @@ func (m Model) migrationTerminalView() string {
 	}
 	var stopped stoppedLegacyError
 	var images imagesUnavailableError
-	if m.originalFailure != nil && (errors.As(m.originalFailure.Err, &stopped) || errors.As(m.originalFailure.Err, &images)) {
+	var taken portsTakenError
+	if m.originalFailure != nil && (errors.As(m.originalFailure.Err, &stopped) || errors.As(m.originalFailure.Err, &images) || errors.As(m.originalFailure.Err, &taken)) {
 		message.WriteString("\n" + m.originalFailure.Err.Error() + "\n\n")
 	}
 	var final migration.FinalBackupError

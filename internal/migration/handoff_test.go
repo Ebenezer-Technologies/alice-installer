@@ -75,7 +75,7 @@ func TestPreInstallMigrationCoordinatorCompletionConsumesLeaseOnce(t *testing.T)
 	if _, err := coordinator.CompleteFailure(failure); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := coordinator.CompleteFailure(failure); err != nil || quiescer.recoverCalls != 1 || contexts != 2 {
+	if _, err := coordinator.CompleteFailure(failure); err != nil || quiescer.recoverCalls != 1 || contexts != 4 {
 		t.Fatalf("duplicate failure err = %v, recoveries = %d, contexts = %d", err, quiescer.recoverCalls, contexts)
 	}
 }
@@ -118,6 +118,7 @@ type handoffQuiescer struct {
 	err           error
 	recoveryErr   error
 	requireBudget time.Duration
+	saveErr       error
 }
 
 type handoffContainer struct {
@@ -128,6 +129,7 @@ type handoffContainer struct {
 	recoveryErr    error
 	consumeContext bool
 	waitErr        error
+	disableErr     error
 }
 
 func (c *handoffContainer) WaitAccepting(_ context.Context, host string, port int) error {
@@ -159,6 +161,20 @@ func (c *handoffContainer) Recover(ctx context.Context, _ string) (ContainerDisp
 		return ContainerDispositionResult{Code: DispositionRestartedCode, Verified: true}, nil
 	}
 	return ContainerDispositionResult{Code: DispositionRestartedCode, Verified: true}, nil
+}
+
+func (q *handoffQuiescer) Save(context.Context) error {
+	if q.events != nil {
+		*q.events = append(*q.events, "pm2-save")
+	}
+	return q.saveErr
+}
+
+func (c *handoffContainer) DisableRestart(context.Context, string) (string, error) {
+	if c.events != nil {
+		*c.events = append(*c.events, "disable-restart")
+	}
+	return "always", c.disableErr
 }
 
 func (q *handoffQuiescer) Quiesce(context.Context) (installation.PM2Quiescence, error) {

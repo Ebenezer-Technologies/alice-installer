@@ -71,6 +71,13 @@ func (e EnvWriteModel) Init() tea.Cmd {
 			return InstallFailureMsg{Err: err, Stage: "env-write"}
 		}
 
+		// Until the migration ends well, detection keeps offering it.
+		if e.replacesLegacy {
+			if err := os.WriteFile(workspace.MigrationMarkerPath(e.workspaceDir), nil, 0o600); err != nil {
+				return InstallFailureMsg{Err: err, Stage: "env-write"}
+			}
+		}
+
 		// Before the compose file: its presence tells an existing installation apart.
 		if _, err := workspace.EnsureAuthFiles(e.workspaceDir, e.replacesLegacy); err != nil {
 			return InstallFailureMsg{Err: err, Stage: "env-write"}

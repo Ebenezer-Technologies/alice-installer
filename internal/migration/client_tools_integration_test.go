@@ -197,6 +197,17 @@ func TestMigrationClientToolsIntegration(t *testing.T) {
 		return strings.TrimSpace(out.String())
 	}
 	query(source, "guardian", "legacy_app", "CREATE TABLE people (id serial PRIMARY KEY, name text NOT NULL); INSERT INTO people (name) VALUES ('a'), ('b'), ('c');")
+	// The backend now starts after the restore: the rollback copy is of an empty database.
+	pristine := TargetRollbackBackupCreator{Validator: PostgreSQLArchiveValidator{Executor: joinedExecutor{target}}, OperationID: func() (string, error) { return "migfix-pristine-" + id, nil },
+		Stage: TargetRollbackBackupAdapter{Executor: joinedExecutor{target}, Credentials: CredentialTransport{TempRoot: t.TempDir()}}.stage}
+	pristineCfg, err := (workspace.TargetEnvFileReader{}).ReadTargetDatabase(ctx, envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pristine.CreateValidated(ctx, pristineCfg, t.TempDir()); err != nil {
+		t.Fatalf("rollback copy of an empty target: %v", err)
+	}
+
 	// Thousands of archive entries; batches keep each transaction within the lock table.
 	for first := 1; first <= 1000; first += 200 {
 		query(source, "guardian", "legacy_app", fmt.Sprintf("DO $$ BEGIN FOR i IN %d..%d LOOP EXECUTE format('CREATE TABLE bulk_%%s (id serial PRIMARY KEY, name text UNIQUE, at timestamptz DEFAULT now()); CREATE INDEX ON bulk_%%s (at)', i, i); END LOOP; END $$;", first, first+199))

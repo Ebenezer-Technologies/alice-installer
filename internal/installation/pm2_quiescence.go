@@ -69,7 +69,12 @@ func (e QuiescenceError) Error() string {
 type LegacyPM2Quiescer interface {
 	Quiesce(context.Context) (PM2Quiescence, error)
 	Recover(context.Context, PM2Quiescence) (PM2Recovery, error)
+	Save(context.Context) error
 }
+
+// Save keeps the current process list, so that a reboot brings back exactly it.
+func (q PM2Quiescer) Save(ctx context.Context) error { return q.Controller.Save(ctx) }
+
 type pm2JSONRecord struct {
 	ID       int64  `json:"pm_id"`
 	PID      int    `json:"pid"`
@@ -308,6 +313,20 @@ func (c PM2Controller) Start(ctx context.Context, identity PM2ProcessIdentity) e
 	_, _, err := c.Runner.Run(ctx, "pm2", "start", strconv.FormatInt(identity.PMID, 10))
 	if err != nil {
 		return errors.New("pm2 recovery command failed")
+	}
+	return nil
+}
+
+// Save writes the current process list of the daemon used to stop and start.
+func (c PM2Controller) Save(ctx context.Context) error {
+	if c.Runner == nil {
+		return errors.New("pm2 save is unavailable")
+	}
+	if boundary, ok := c.Runner.(RootPM2Boundary); ok {
+		return boundary.save(ctx)
+	}
+	if _, _, err := c.Runner.Run(ctx, "pm2", "save"); err != nil {
+		return errors.New("pm2 save failed")
 	}
 	return nil
 }

@@ -65,8 +65,10 @@ func TestMigrationOccupiedLegacyPortsSelectComposeServices(t *testing.T) {
 			if len(runner.PullCalls) != 0 {
 				t.Fatalf("pull calls = %#v, want none", runner.PullCalls)
 			}
-			if len(runner.UpCalls) != 1 || !slices.Equal(runner.UpCalls[0].Services, tt.want) {
-				t.Fatalf("up services = %#v, want %v", runner.UpCalls, tt.want)
+			// The backend is only created: the restore starts it.
+			started := slices.DeleteFunc(slices.Clone(tt.want), func(service string) bool { return service == compose.BackendService })
+			if len(runner.UpCalls) != 1 || !slices.Equal(runner.UpCalls[0].Services, started) || !slices.Contains(runner.CallOrder, "create:"+compose.BackendService) {
+				t.Fatalf("up services = %#v, want %v", runner.UpCalls, started)
 			}
 
 		})

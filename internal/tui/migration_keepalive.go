@@ -21,7 +21,7 @@ func (m Model) renewSudo() (Model, tea.Cmd) {
 	case StateMigrationResult, StateResult, StateBackupResult, StateMigrationCancelled, StateMigrationBlocked, StateContextMenu:
 		return m, nil
 	}
-	long := m.state == StateMigrationImages || m.state == StateBackupRunning || m.state == StateMigrationQuiescence || m.hasLiveMigrationLease()
+	long := m.migrationPlanning || m.state == StateMigrationImages || m.state == StateBackupRunning || m.state == StateMigrationQuiescence || m.hasLiveMigrationLease()
 	if !long || m.deps.MigrationAuthValidator == nil {
 		return m, keepSudoAlive()
 	}

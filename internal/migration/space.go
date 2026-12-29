@@ -14,7 +14,7 @@ const newClusterBytes = 1 << 30
 
 // BackupSpaceChecker refuses a migration whose copies of the database do not fit.
 type BackupSpaceChecker interface {
-	Check(context.Context, ResolvedConfig, CredentialFile, string) error
+	Check(context.Context, ResolvedConfig, CredentialFile, string) (int64, error)
 }
 
 // DatabaseSpaceCheck measures the source database and the free space it needs.
@@ -22,10 +22,10 @@ type BackupSpaceChecker interface {
 type DatabaseSpaceCheck struct{ Executor BinaryExecutor }
 
 // Check returns an error whose text is meant for the operator.
-func (c DatabaseSpaceCheck) Check(ctx context.Context, config ResolvedConfig, credential CredentialFile, backups string) error {
+func (c DatabaseSpaceCheck) Check(ctx context.Context, config ResolvedConfig, credential CredentialFile, backups string) (int64, error) {
 	unmeasured := errors.New("The size of the source database or the free disk space could not be measured.")
 	if c.Executor == nil || !validConfig(config) || !safeCredential(credential) || !safeDumpPath(backups) {
-		return unmeasured
+		return 0, unmeasured
 	}
 	run := func(args ...string) string {
 		var output inspectorBoundedOutput
@@ -37,19 +37,19 @@ func (c DatabaseSpaceCheck) Check(ctx context.Context, config ResolvedConfig, cr
 	image := string(PostgreSQLClientImage)
 	size, err := strconv.ParseUint(run(legacyQuery(config, credential, "SELECT pg_database_size(current_database())")...), 10, 64)
 	if err != nil {
-		return unmeasured
+		return 0, unmeasured
 	}
 	dockerRoot := run("info", "--format", "{{.DockerRootDir}}")
 	lines := strings.Split(run("run", "--rm", "--pull=never", "--network", "none",
 		"--mount", "type=bind,src="+backups+",dst=/backups,readonly", "--mount", "type=volume,dst=/probe", image,
 		"df", "-Pk", "/backups", "/probe"), "\n")
 	if dockerRoot == "" || len(lines) != 3 {
-		return unmeasured
+		return 0, unmeasured
 	}
 	backupDisk, backupFree, ok := parseDiskFree(lines[1])
 	dataDisk, dataFree, dataOK := parseDiskFree(lines[2])
 	if !ok || !dataOK {
-		return unmeasured
+		return 0, unmeasured
 	}
 	// The first copy, the final one and the rollback copy of the new database.
 	copies, newData := 3*size, size+newClusterBytes
@@ -69,9 +69,9 @@ func (c DatabaseSpaceCheck) Check(ctx context.Context, config ResolvedConfig, cr
 		}
 	}
 	if short == nil {
-		return nil
+		return int64(size), nil
 	}
-	return fmt.Errorf("Not enough free disk space. The source database takes %s.\n%s", gibibytes(size), strings.Join(short, "\n"))
+	return 0, fmt.Errorf("Not enough free disk space. The source database takes %s.\n%s", gibibytes(size), strings.Join(short, "\n"))
 }
 
 // parseDiskFree reads one "df -Pk" line: the file system and its free bytes.

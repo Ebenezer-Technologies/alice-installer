@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -99,6 +100,8 @@ type ComposeRunner interface {
 	LegacyServicePorts(ctx context.Context) (map[int]string, error)
 	StoppedLegacyServices(ctx context.Context) ([]string, error)
 	StopNewStack(ctx context.Context, files []string, envFile string) error
+	RemoveStoppedNewStack(ctx context.Context, files []string, envFile string) error
+	CreateService(ctx context.Context, files []string, envFile, service string) error
 	MissingImages(ctx context.Context, files []string, envFile string, services []string) ([]string, error)
 	LegacyElsewhere(ctx context.Context, files []string, envFile string) (kept, rest []string, err error)
 }
@@ -561,12 +564,39 @@ func (c *CLICompose) StartService(ctx context.Context, files []string, envFile, 
 	return nil
 }
 
-// StopNewStack stops the services that hold the ports of a legacy deployment.
-// It removes no container and no volume.
+// newStack are the services that hold the ports of a legacy deployment.
+var newStack = []string{BackendService, WebsocketService, WebService, PostgreSQLService}
+
+// StopNewStack stops them and keeps them off after a reboot. It removes no
+// container and no volume.
 func (c *CLICompose) StopNewStack(ctx context.Context, files []string, envFile string) error {
-	_, _, err := c.runner.Run(ctx, "docker", baseArgs(files, envFile, "stop", BackendService, WebsocketService, WebService, PostgreSQLService)...)
+	var failed error
+	if _, _, err := c.runner.Run(ctx, "docker", baseArgs(files, envFile, append([]string{"stop"}, newStack...)...)...); err != nil {
+		failed = fmt.Errorf("docker compose stop failed: %w", err)
+	}
+	// Even if the stop failed: what must not happen is a start after a reboot.
+	stdout, _, err := c.runner.Run(ctx, "docker", baseArgs(files, envFile, append([]string{"ps", "--all", "--quiet"}, newStack...)...)...)
+	if ids := strings.Fields(string(stdout)); err == nil && len(ids) > 0 {
+		_, _, err = c.runner.Run(ctx, "docker", append([]string{"update", "--restart=no"}, ids...)...)
+	}
 	if err != nil {
-		return fmt.Errorf("docker compose stop failed: %w", err)
+		return errors.Join(failed, fmt.Errorf("the restart policy of the new services was not changed: %w", err))
+	}
+	return failed
+}
+
+// RemoveStoppedNewStack removes the stopped containers an earlier attempt left.
+func (c *CLICompose) RemoveStoppedNewStack(ctx context.Context, files []string, envFile string) error {
+	if _, _, err := c.runner.Run(ctx, "docker", baseArgs(files, envFile, append([]string{"rm", "--force"}, newStack...)...)...); err != nil {
+		return fmt.Errorf("docker compose rm failed: %w", err)
+	}
+	return nil
+}
+
+// CreateService creates a service without starting it.
+func (c *CLICompose) CreateService(ctx context.Context, files []string, envFile, service string) error {
+	if _, _, err := c.runner.Run(ctx, "docker", baseArgs(files, envFile, "up", "--no-start", "--no-deps", service)...); err != nil {
+		return fmt.Errorf("docker compose create failed: %w", err)
 	}
 	return nil
 }

@@ -97,3 +97,11 @@ func (b RootPM2Boundary) mutate(ctx context.Context, action string, identity PM2
 	_, _, err := b.Runner.Run(ctx, "sudo", "-n", "pm2", action, id)
 	return err
 }
+
+func (b RootPM2Boundary) save(ctx context.Context) error {
+	if b.Runner == nil {
+		return errors.New("root PM2 mutation rejected")
+	}
+	_, _, err := b.Runner.Run(ctx, "sudo", "-n", "pm2", "save")
+	return err
+}

@@ -33,6 +33,32 @@ type LegacyContainerController interface {
 	Apply(context.Context, string, ContainerDisposition) (ContainerDispositionResult, error)
 	Recover(context.Context, string) (ContainerDispositionResult, error)
 	WaitAccepting(context.Context, string, int) error
+	DisableRestart(context.Context, string) (string, error)
+}
+
+// DisableRestart keeps the old container down after a reboot and returns the
+// policy it had, for whoever goes back.
+func (c DockerLegacyContainerController) DisableRestart(ctx context.Context, id string) (string, error) {
+	if !fullContainerID.MatchString(id) || c.Executor == nil {
+		return "", ErrProcessPrecondition
+	}
+	var output boundedOutput
+	spec := ProcessSpec{Name: "docker", Args: []string{"inspect", "--format", "{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}", id}, Timeout: 30 * time.Second}
+	policy := ""
+	if c.Executor.Run(ctx, spec, &output).Outcome == ProcessSucceeded {
+		switch fields := strings.Fields(output.buffer.String()); {
+		case len(fields) == 1:
+			policy = "no"
+		case len(fields) == 2 && fields[0] == "on-failure" && fields[1] != "0":
+			policy = fields[0] + ":" + fields[1]
+		case len(fields) == 2:
+			policy = fields[0]
+		}
+	}
+	if c.run(ctx, "update", "--restart=no", id).Outcome != ProcessSucceeded {
+		return policy, errors.New("legacy container restart policy was not changed")
+	}
+	return policy, nil
 }
 
 // WaitAccepting returns once PostgreSQL accepts connections over TCP at

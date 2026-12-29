@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -406,14 +407,50 @@ func TestCLICompose_ServiceControlUsesBackendOnlyDirectArgv(t *testing.T) {
 	}
 }
 
-func TestCLICompose_StopNewStackStopsOnlyThePortHoldersAndRemovesNothing(t *testing.T) {
-	runner := &platform.FakeCommandRunner{}
-	if err := compose.NewCLICompose(runner, nil).StopNewStack(context.Background(), []string{"base.yml"}, ".env"); err != nil {
+type recordingRunner struct {
+	ids   string
+	calls []string
+}
+
+func (r *recordingRunner) Run(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+	r.calls = append(r.calls, strings.Join(args, " "))
+	if slices.Contains(args, "ps") {
+		return []byte(r.ids), nil, nil
+	}
+	return nil, nil, nil
+}
+
+func TestCLICompose_StopNewStackKeepsThePortHoldersOffAndRemovesNothing(t *testing.T) {
+	for _, tt := range []struct {
+		ids    string
+		update []string
+	}{{"aaa\nbbb\n", []string{"update --restart=no aaa bbb"}}, {"", nil}} {
+		runner := &recordingRunner{ids: tt.ids}
+		if err := compose.NewCLICompose(runner, nil).StopNewStack(context.Background(), []string{"base.yml"}, ".env"); err != nil {
+			t.Fatal(err)
+		}
+		want := append([]string{
+			"compose -f base.yml --env-file .env stop backend websocket web postgresql-master",
+			"compose -f base.yml --env-file .env ps --all --quiet backend websocket web postgresql-master",
+		}, tt.update...)
+		if !slices.Equal(runner.calls, want) {
+			t.Fatalf("calls = %q, want %q", runner.calls, want)
+		}
+	}
+}
+
+func TestCLICompose_NextAttemptRemovesStoppedContainersAndCreatesWithoutStarting(t *testing.T) {
+	runner := &recordingRunner{}
+	c := compose.NewCLICompose(runner, nil)
+	if err := c.RemoveStoppedNewStack(context.Background(), []string{"base.yml"}, ".env"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"compose", "-f", "base.yml", "--env-file", ".env", "stop", "backend", "websocket", "web", "postgresql-master"}
-	if runner.LastName != "docker" || !equalArgs(runner.LastArgs, want) {
-		t.Fatalf("command = %q %v, want docker %v", runner.LastName, runner.LastArgs, want)
+	if err := c.CreateService(context.Background(), []string{"base.yml"}, ".env", compose.BackendService); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"compose -f base.yml --env-file .env rm --force backend websocket web postgresql-master", "compose -f base.yml --env-file .env up --no-start --no-deps backend"}
+	if !slices.Equal(runner.calls, want) {
+		t.Fatalf("calls = %q, want %q", runner.calls, want)
 	}
 }
 

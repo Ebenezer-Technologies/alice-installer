@@ -50,29 +50,29 @@ func (c RestoreCoordinator) Run(ctx context.Context, request RestoreRequest) Res
 	if err := c.Services.StopService(ctx, request.ComposeFiles, request.EnvFile, restoreBackendService); err != nil {
 		return beforeCutover(result, StageBackendStop, ctx, "restore-backend-stop")
 	}
-	stopped := true
+	// The deploy never started the backend: on failure it stays so, and the old system comes back.
 	cfg, err := c.EnvReader.ReadTargetDatabase(ctx, request.EnvFile)
 	if err != nil {
-		return c.recoverBeforeCutover(ctx, request, result, StageCredentials, "restore-credentials", stopped)
+		return beforeCutover(result, StageCredentials, ctx, "restore-credentials")
 	}
 	defer cfg.Release()
 	legacy, err := c.Legacy.Revalidate(ctx, request.Legacy)
 	if err != nil {
-		return c.recoverBeforeCutover(ctx, request, result, StageLegacyRevalidation, "restore-legacy", stopped)
+		return beforeCutover(result, StageLegacyRevalidation, ctx, "restore-legacy")
 	}
 	result.LegacyBackup = backupEvidence(legacy)
 	if err := c.PostgreSQLIdentity.Prove(ctx, request.ComposeFiles, request.EnvFile); err != nil || c.PostgreSQL.Reachable(ctx, cfg) != nil {
-		return c.recoverBeforeCutover(ctx, request, result, StagePostgresCheck, "restore-postgres", stopped)
+		return beforeCutover(result, StagePostgresCheck, ctx, "restore-postgres")
 	}
 	target, err := c.Target.CreateValidated(ctx, cfg, request.BackupDestination)
 	if err != nil || !target.targetRollback {
-		return c.recoverBeforeCutover(ctx, request, result, StageTargetBackup, "restore-target-backup", stopped)
+		return beforeCutover(result, StageTargetBackup, ctx, "restore-target-backup")
 	}
 	result.TargetBackup = backupEvidence(target)
 	result.Database, result.Mutated, err = c.Replacement.Replace(ctx, cfg, legacy)
 	if err != nil || !databaseValid(result.Database) {
 		if !result.Mutated {
-			return c.recoverBeforeCutover(ctx, request, result, StageTargetReplacement, "restore-primary-failed", stopped)
+			return beforeCutover(result, StageTargetReplacement, ctx, "restore-primary-failed")
 		}
 		return c.rollback(ctx, request, cfg, target, result, StageTargetReplacement, "restore-primary-failed")
 	}
@@ -93,17 +93,6 @@ func (c RestoreCoordinator) Run(ctx context.Context, request RestoreRequest) Res
 // 3A direct-argv executor; the coordinator never guesses that boundary.
 type CoordinatorReplacement interface {
 	Replace(context.Context, workspace.TargetDatabaseConfig, ValidatedBackup) (DatabaseEvidence, bool, error)
-}
-
-func (c RestoreCoordinator) recoverBeforeCutover(ctx context.Context, request RestoreRequest, result RestoreResult, stage RestoreStage, code string, stopped bool) RestoreResult {
-	if stopped {
-		recoveryCtx, cancel := c.recoveryContext()
-		defer cancel()
-		if c.startAndWait(recoveryCtx, request) != nil {
-			return beforeCutover(result, stage, ctx, "restore-backend-recovery")
-		}
-	}
-	return beforeCutover(result, stage, ctx, code)
 }
 
 func (c RestoreCoordinator) rollback(_ context.Context, request RestoreRequest, cfg workspace.TargetDatabaseConfig, target ValidatedBackup, result RestoreResult, stage RestoreStage, code string) RestoreResult {

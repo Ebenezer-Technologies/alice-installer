@@ -104,12 +104,13 @@ func TestMigrationRequiresConfirmationBeforeRun(t *testing.T) {
 	}
 	updated, cmd = m.Update(cmd())
 	m = updated.(Model)
+	m, cmd = answerQuestions(t, m)
 	if m.state != StateMigrationQuiescence || cmd == nil {
-		t.Fatalf("confirmed migration must acquire a PM2 lease before preflight: state/cmd = %v/%v", m.state, cmd)
+		t.Fatalf("confirmed migration must acquire a PM2 lease after the questions: state/cmd = %v/%v", m.state, cmd)
 	}
 	updated, _ = m.Update(cmd())
 	m = updated.(Model)
-	if m.state != StatePreflight || !m.migrationPending || action.runCalls != 1 {
+	if m.state != StateEnvWrite || !m.migrationPending || action.runCalls != 1 {
 		t.Fatalf("validated backup must hand off to unchanged install path: state/pending/run = %v/%t/%d", m.state, m.migrationPending, action.runCalls)
 	}
 }
@@ -451,6 +452,7 @@ func TestMigrationDispositionDefaultsToStopAndRemoveRequiresSecondConfirmation(t
 		m = updated.(Model)
 		updated, cmd = m.Update(cmd())
 		m = updated.(Model)
+		m, cmd = answerQuestions(t, m)
 		if m.state != StateMigrationQuiescence || m.containerDisposition != migration.DispositionStop || cmd == nil || handoff.beginCalls != 0 {
 			t.Fatalf("default disposition state/choice/cmd/calls = %v/%v/%v/%d", m.state, m.containerDisposition, cmd, handoff.beginCalls)
 		}
@@ -474,6 +476,7 @@ func TestMigrationDispositionDefaultsToStopAndRemoveRequiresSecondConfirmation(t
 		}
 		updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 		m = updated.(Model)
+		m, cmd = answerQuestions(t, m)
 		if m.state != StateMigrationQuiescence || cmd == nil || handoff.beginCalls != 0 {
 			t.Fatalf("confirmed removal state/cmd/calls = %v/%v/%d", m.state, cmd, handoff.beginCalls)
 		}
