@@ -38,7 +38,7 @@ type VerifyModel struct {
 	stability compose.Stability
 }
 
-// NewVerifyModel constructs a VerifyModel with a 3-minute timeout.
+// NewVerifyModel constructs a VerifyModel with the shared timeout.
 func NewVerifyModel(
 	th theme.Theme,
 	runner compose.ComposeRunner,
@@ -60,7 +60,7 @@ func NewVerifyModel(
 		envFile:          envFile,
 		selectedServices: selected,
 		spinner:          sp,
-		timeout:          3 * time.Minute,
+		timeout:          compose.DefaultVerifyTimeout,
 		tickInterval:     3 * time.Second,
 	}
 }

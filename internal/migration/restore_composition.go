@@ -3,6 +3,7 @@ package migration
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/jcaltamar/alice-installer/internal/compose"
 	"github.com/jcaltamar/alice-installer/internal/workspace"
@@ -28,8 +29,9 @@ func NewProductionRestoreCoordinator(deps ProductionRestoreDependencies) (Restor
 	executor := deps.DockerExecutor
 	credentials := CredentialTransport{TempRoot: deps.TempRoot}
 	validator := PG11ArchiveValidator{Executor: executor}
-	probe := ComposeBackendProbe{Compose: deps.Compose}
-	identity := ComposePostgreSQLIdentityProbe{Compose: deps.Compose}
+	listed := listedContainers{deps.Compose}
+	probe := ComposeBackendProbe{Compose: listed}
+	identity := ComposePostgreSQLIdentityProbe{Compose: listed}
 	prepare := func(_ context.Context, cfg workspace.TargetDatabaseConfig) (CredentialFile, error) {
 		return PrepareTargetCredential(credentials, cfg)
 	}
@@ -45,4 +47,19 @@ func NewProductionRestoreCoordinator(deps ProductionRestoreDependencies) (Restor
 		Health:             probe,
 		BackendStopped:     probe,
 	}, nil
+}
+
+// listedContainers limits the restore probes to what "compose ps" lists without
+// --all. A stopped backend must stay unlisted: the rollback must not take it as
+// proof that it may replace the migrated data.
+type listedContainers struct{ compose.ComposeRunner }
+
+func (l listedContainers) HealthStatus(ctx context.Context, files []string, envFile string) ([]compose.ServiceHealth, error) {
+	statuses, err := l.ComposeRunner.HealthStatus(ctx, files, envFile)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(statuses, func(status compose.ServiceHealth) bool {
+		return status.State != "running" && status.State != "restarting" && status.State != "paused"
+	}), nil
 }

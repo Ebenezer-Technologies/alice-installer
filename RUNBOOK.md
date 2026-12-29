@@ -196,7 +196,7 @@ Then it performs `docker compose pull` followed by `docker compose up -d` using 
 
 ### Health check at the end
 
-Install and `update` end well only when every service stays ready, without restarting, for a 15 second window. Otherwise they fail and name each service with the command to read its log, for example `sudo docker logs alice_backend`. `restart` does not check this.
+Install and `update` end well only when every service stays ready, without restarting, for a 15 second window. They wait up to 5 minutes, because the first database migrations take a while; a restart only starts the window again. Otherwise they fail and name each service, how many times it restarted and the command to read its log, for example `sudo docker logs alice_backend`. `restart` does not check this.
 
 ### Going back to the previous installer
 

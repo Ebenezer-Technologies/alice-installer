@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jcaltamar/alice-installer/internal/compose"
+	"github.com/jcaltamar/alice-installer/internal/theme"
 )
 
 type crashLooping struct {
@@ -17,6 +18,16 @@ type crashLooping struct {
 func (c *crashLooping) HealthStatus(context.Context, []string, string) ([]compose.ServiceHealth, error) {
 	c.restarts++
 	return []compose.ServiceHealth{{Service: "backend", Container: "alice_backend", State: "running", Status: "healthy", Restarts: c.restarts}}, nil
+}
+
+func TestVerifyModelWaitsTheSharedDefault(t *testing.T) {
+	if got := buildVerifyModelDefault().timeout; got != compose.DefaultVerifyTimeout {
+		t.Fatalf("timeout = %s, want %s", got, compose.DefaultVerifyTimeout)
+	}
+}
+
+func buildVerifyModelDefault() VerifyModel {
+	return NewVerifyModel(theme.Default(), &compose.FakeComposeRunner{}, nil, "", nil)
 }
 
 func TestVerifyModelRestartLoopEndsInFailure(t *testing.T) {
