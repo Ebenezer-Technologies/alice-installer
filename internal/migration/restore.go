@@ -9,7 +9,8 @@ import (
 )
 
 const (
-	restoreWaitDuration   = 60 * time.Second
+	databaseReadyPause    = 2 * time.Second
+	databaseReadyPauses   = 60
 	rollbackTimeout       = 30 * time.Second
 	restoreBackendService = "backend"
 )
@@ -41,9 +42,6 @@ func (c RestoreCoordinator) Run(ctx context.Context, request RestoreRequest) Res
 	if c.Waiter == nil || c.EnvReader == nil || c.Legacy == nil || c.Target == nil || c.Services == nil || c.PostgreSQL == nil || c.PostgreSQLIdentity == nil || c.Replacement == nil || c.Health == nil || c.BackendStopped == nil {
 		return beforeCutover(result, StagePlatformGate, ctx, "restore-precondition")
 	}
-	if err := c.Waiter.Wait(ctx, restoreWaitDuration); err != nil {
-		return beforeCutover(result, StageWait, ctx, "restore-wait")
-	}
 	if err := c.PostgreSQLIdentity.Prove(ctx, request.ComposeFiles, request.EnvFile); err != nil {
 		return beforeCutover(result, StagePostgresCheck, ctx, "restore-postgres-identity")
 	}
@@ -61,7 +59,16 @@ func (c RestoreCoordinator) Run(ctx context.Context, request RestoreRequest) Res
 		return beforeCutover(result, StageLegacyRevalidation, ctx, "restore-legacy")
 	}
 	result.LegacyBackup = backupEvidence(legacy)
-	if err := c.PostgreSQLIdentity.Prove(ctx, request.ComposeFiles, request.EnvFile); err != nil || c.PostgreSQL.Reachable(ctx, cfg) != nil {
+	// The deploy starts PostgreSQL without waiting for it: a new volume is still initializing.
+	for pauses := 0; c.PostgreSQL.Reachable(ctx, cfg) != nil; pauses++ {
+		if pauses == databaseReadyPauses {
+			return beforeCutover(result, StagePostgresCheck, ctx, "restore-postgres")
+		}
+		if err := c.Waiter.Wait(ctx, databaseReadyPause); err != nil {
+			return beforeCutover(result, StageWait, ctx, "restore-wait")
+		}
+	}
+	if err := c.PostgreSQLIdentity.Prove(ctx, request.ComposeFiles, request.EnvFile); err != nil {
 		return beforeCutover(result, StagePostgresCheck, ctx, "restore-postgres")
 	}
 	target, err := c.Target.CreateValidated(ctx, cfg, request.BackupDestination)

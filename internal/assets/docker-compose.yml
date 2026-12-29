@@ -2,6 +2,11 @@ services:
   postgresql-master:
     image: timescale/timescaledb:latest-pg15
     container_name: alice_postgresql-master
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     network_mode: "host"
     command: ["postgres", "-p", "${POSTGRES_PORT}","-c", "shared_buffers=256MB",
       "-c", "work_mem=4MB",
@@ -24,6 +29,11 @@ services:
   backend:
     image: ${BACKEND_IMAGE}
     container_name: alice_backend
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     command: ["node", "bin/www"]
     network_mode: "host"
     # Private values created by the installer. Do not repeat them in "environment".
@@ -78,6 +88,11 @@ services:
   websocket:
     image: ${WEBSOCKET_IMAGE}
     container_name: alice_websocket
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     network_mode: "host"
     env_file:
       - websocket-auth.conf
@@ -96,6 +111,11 @@ services:
   web:
     image: ${WEB_IMAGE}
     container_name: alice_web
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     network_mode: "host"
     environment:
       - VUE_APP_HOST_REDIS=${REDIS_HOST}
@@ -114,6 +134,11 @@ services:
   rtsp:
     image: 'bluenviron/mediamtx:latest-ffmpeg'
     container_name: alice_rtsp
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     restart: always
     network_mode: "host"
     environment:
@@ -130,6 +155,11 @@ services:
   redis:
     image: ${REDIS_IMAGE:-redis:7-alpine}
     container_name: alice_redis
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     network_mode: host
     command: ["redis-server", "--port", "${REDIS_PORT}"]
     healthcheck:

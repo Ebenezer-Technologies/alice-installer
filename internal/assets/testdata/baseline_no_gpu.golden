@@ -5,6 +5,11 @@ services:
       - node
       - bin/www
     container_name: alice_backend
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     depends_on:
       postgresql-master:
         condition: service_healthy
@@ -86,6 +91,11 @@ services:
       - -c
       - maintenance_work_mem=64MB
     container_name: alice_postgresql-master
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     environment:
       POSTGRES_DB: alice_guardian
       POSTGRES_PASSWORD: test-password
@@ -118,6 +128,11 @@ services:
       - --port
       - "6379"
     container_name: alice_redis
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     healthcheck:
       test:
         - CMD
@@ -133,6 +148,11 @@ services:
     restart: always
   rtsp:
     container_name: alice_rtsp
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     environment:
       MTX_WEBRTC: "yes"
       MTX_WEBRTCADDITIONALHOSTS: 10.10.100.51
@@ -148,6 +168,11 @@ services:
         target: /opt/alice-media
   web:
     container_name: alice_web
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     depends_on:
       websocket:
         condition: service_started
@@ -173,6 +198,11 @@ services:
         volume: {}
   websocket:
     container_name: alice_websocket
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     environment:
       ALICE_MEDIA_AUTH: enforce
       ALICE_SERVICE_TOKEN: invented-service-token
