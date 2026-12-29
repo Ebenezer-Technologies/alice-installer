@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -96,6 +97,8 @@ type ComposeRunner interface {
 	StartService(ctx context.Context, files []string, envFile, service string) error
 	HealthStatus(ctx context.Context, files []string, envFile string) ([]ServiceHealth, error)
 	LegacyServicePorts(ctx context.Context) (map[int]string, error)
+	StoppedLegacyServices(ctx context.Context) ([]string, error)
+	LegacyElsewhere(ctx context.Context, files []string, envFile string) (kept, rest []string, err error)
 }
 type legacyContainerRow struct {
 	ID, Names, Image, Labels string
@@ -107,13 +110,28 @@ type legacyInspectRow struct {
 		Labels map[string]string
 	}
 	HostConfig struct{ NetworkMode string }
-	State      struct{ Running bool }
+	State      struct {
+		Running bool
+		Status  string
+	}
 }
 
-func (c *CLICompose) LegacyServicePorts(ctx context.Context) (map[int]string, error) {
+// legacyContainer is a redis or rtsp container that passed the identity checks.
+type legacyContainer struct {
+	service, project string
+	running          bool
+}
+
+// legacyContainers identifies the alice_redis and alice_rtsp containers: the
+// running ones, or with all also those that only hold the name.
+func (c *CLICompose) legacyContainers(ctx context.Context, all bool) ([]legacyContainer, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	stdout, _, err := c.runner.Run(ctx, "docker", "container", "ls", "--no-trunc", "--filter", "status=running", "--format", "{{json .}}")
+	list := []string{"container", "ls", "--no-trunc", "--filter", "status=running", "--format", "{{json .}}"}
+	if all {
+		list = []string{"container", "ls", "--no-trunc", "--all", "--format", "{{json .}}"}
+	}
+	stdout, _, err := c.runner.Run(ctx, "docker", list...)
 	if err != nil {
 		return nil, fmt.Errorf("legacy service inspection failed: %w", err)
 	}
@@ -140,14 +158,14 @@ func (c *CLICompose) LegacyServicePorts(ctx context.Context) (map[int]string, er
 		}
 	}
 	if scanner.Err() != nil || len(candidates) == 0 {
-		return map[int]string{}, nil
+		return nil, nil
 	}
 	args := append([]string{"container", "inspect", "--format", "{{json .}}"}, ids...)
 	stdout, _, err = c.runner.Run(ctx, "docker", args...)
 	if err != nil {
 		return nil, fmt.Errorf("legacy service inspection output unreadable")
 	}
-	owners, seen := make(map[int]string), make(map[string]bool)
+	found, seen := []legacyContainer{}, make(map[string]bool)
 	scanner = bufio.NewScanner(bytes.NewReader(stdout))
 	for scanner.Scan() {
 		var row legacyInspectRow
@@ -155,22 +173,90 @@ func (c *CLICompose) LegacyServicePorts(ctx context.Context) (map[int]string, er
 			return nil, fmt.Errorf("legacy service inspection returned malformed output")
 		}
 		service := candidates[row.ID]
-		if service == "" || !row.State.Running || row.Name != "/alice_"+service || row.Config.Labels["com.docker.compose.service"] != service || row.HostConfig.NetworkMode != "host" || service == RedisService && row.Config.Image != "redis:7-alpine" || service == RTSPService && row.Config.Image != "bluenviron/mediamtx:latest-ffmpeg" {
+		if service == "" || !all && !row.State.Running || row.Name != "/alice_"+service || row.Config.Labels["com.docker.compose.service"] != service || row.HostConfig.NetworkMode != "host" || service == RedisService && row.Config.Image != "redis:7-alpine" || service == RTSPService && row.Config.Image != "bluenviron/mediamtx:latest-ffmpeg" {
 			return nil, fmt.Errorf("legacy service identity is untrusted")
 		}
 		seen[row.ID] = true
-		ports := []int{6379}
-		if service == RTSPService {
-			ports = []int{8554, 1935, 8888, 8889, 8890, 8189}
-		}
-		for _, port := range ports {
-			owners[port] = service
-		}
+		found = append(found, legacyContainer{service: service, project: row.Config.Labels["com.docker.compose.project"], running: !all || row.State.Status == "running"})
 	}
 	if scanner.Err() != nil || len(seen) != len(candidates) {
 		return nil, fmt.Errorf("legacy service inspection output incomplete")
 	}
+	return found, nil
+}
+
+// LegacyServicePorts maps the ports of the running legacy redis and rtsp to their service.
+func (c *CLICompose) LegacyServicePorts(ctx context.Context) (map[int]string, error) {
+	containers, err := c.legacyContainers(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	owners := make(map[int]string)
+	for _, container := range containers {
+		ports := []int{6379}
+		if container.service == RTSPService {
+			ports = []int{8554, 1935, 8888, 8889, 8890, 8189}
+		}
+		for _, port := range ports {
+			owners[port] = container.service
+		}
+	}
 	return owners, nil
+}
+
+// StoppedLegacyServices names the legacy redis and rtsp that are not running
+// but still hold their container name, so a new one cannot be created.
+func (c *CLICompose) StoppedLegacyServices(ctx context.Context) ([]string, error) {
+	containers, err := c.legacyContainers(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	var stopped []string
+	for _, container := range containers {
+		if !container.running {
+			stopped = append(stopped, container.service)
+		}
+	}
+	slices.Sort(stopped)
+	return stopped, nil
+}
+
+// LegacyElsewhere splits the configured services: kept are the redis and rtsp
+// that another Compose project runs, rest are all the others. Both are empty
+// when there is nothing to keep.
+func (c *CLICompose) LegacyElsewhere(ctx context.Context, files []string, envFile string) ([]string, []string, error) {
+	containers, err := c.legacyContainers(ctx, true)
+	if err != nil || len(containers) == 0 {
+		return nil, nil, err
+	}
+	stdout, _, err := c.runner.Run(ctx, "docker", baseArgs(files, envFile, "config", "--format", "json")...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("docker compose config failed: %w", err)
+	}
+	var project struct {
+		Name     string
+		Services map[string]json.RawMessage
+	}
+	if json.Unmarshal(stdout, &project) != nil {
+		return nil, nil, fmt.Errorf("docker compose config returned malformed output")
+	}
+	var kept, rest []string
+	for _, container := range containers {
+		if _, configured := project.Services[container.service]; configured && container.running && container.project != project.Name {
+			kept = append(kept, container.service)
+		}
+	}
+	if len(kept) == 0 {
+		return nil, nil, nil
+	}
+	slices.Sort(kept)
+	for service := range project.Services {
+		if !slices.Contains(kept, service) {
+			rest = append(rest, service)
+		}
+	}
+	slices.Sort(rest)
+	return kept, rest, nil
 }
 func hasExactLabel(labels, service string) bool {
 	for _, label := range strings.Split(labels, ",") {

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"runtime"
@@ -667,6 +668,9 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			}
 			m.state = StateMigrationResult
 			m.migrationRecoveryCode = boundedQuiescenceCode(msg.Err)
+			if errors.As(msg.Err, new(stoppedLegacyError)) {
+				m.originalFailure = &InstallFailureMsg{Err: msg.Err, Stage: "migration-quiescence"}
+			}
 			fields := runlog.Fields{ErrorClass: fmt.Sprintf("%T", msg.Err)}
 			if diagnostic := boundedQuiescenceDiagnostic(msg.Err); diagnostic != nil {
 				fields.Operation, fields.Cause = diagnostic.Operation, diagnostic.Cause

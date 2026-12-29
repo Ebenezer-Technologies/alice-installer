@@ -29,6 +29,10 @@ type FakeComposeRunner struct {
 	Healths     []ServiceHealth
 	HealthErr   error
 	LegacyPorts map[int]string
+	// Legacy redis and rtsp: stopped ones, and those another project runs.
+	Stopped    []string
+	Kept, Rest []string
+	LegacyErr  error
 
 	PullCalls         []Call
 	UpCalls           []Call
@@ -109,4 +113,12 @@ func (f *FakeComposeRunner) HealthStatus(_ context.Context, _ []string, _ string
 
 func (f *FakeComposeRunner) LegacyServicePorts(_ context.Context) (map[int]string, error) {
 	return f.LegacyPorts, nil
+}
+
+func (f *FakeComposeRunner) StoppedLegacyServices(context.Context) ([]string, error) {
+	return f.Stopped, f.LegacyErr
+}
+
+func (f *FakeComposeRunner) LegacyElsewhere(context.Context, []string, string) ([]string, []string, error) {
+	return f.Kept, f.Rest, f.LegacyErr
 }
