@@ -7,6 +7,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/jcaltamar/alice-installer/internal/migration"
+	"github.com/jcaltamar/alice-installer/internal/workspace"
 )
 
 // portsTakenError names the chosen ports that are busy once the old system stopped.
@@ -46,7 +47,20 @@ func (m Model) takenPorts() portsTakenError {
 // retirementLines tells what the success screen must say about the old system.
 func (m Model) retirementLines(done migration.Retirement) (note, warning string) {
 	if policy := done.RestartPolicy; policy != "" && policy != "no" && m.containerDisposition != migration.DispositionRemove {
-		note = fmt.Sprintf("The old PostgreSQL had restart policy %q. To go back:\n  sudo docker update --restart=%s %s\n  then start its PM2 processes and run: sudo pm2 save", policy, policy, migration.LegacyPostgreSQLMasterName)
+		// The RUNBOOK lists the same steps. The marker is what makes detection offer the migration again.
+		note = fmt.Sprintf(`The old PostgreSQL had restart policy %q. To go back:
+  sudo docker stop alice_backend alice_websocket
+  sudo docker stop alice_web alice_postgresql-master
+  sudo docker update --restart=no alice_backend alice_web
+  sudo docker update --restart=no alice_postgresql-master
+  sudo docker update --restart=%s %s
+  sudo docker start %s
+  sudo pm2 list
+  sudo pm2 start <id>   (each old Alice service)
+  sudo pm2 save
+  touch %s
+The last line makes the installer offer the migration again.`,
+			policy, policy, migration.LegacyPostgreSQLMasterName, migration.LegacyPostgreSQLMasterName, workspace.MigrationMarkerPath(m.workspaceDir()))
 	}
 	if len(done.Pending) > 0 {
 		warning = "Left to do by hand, or the old system may come back after a reboot:\n  " + strings.Join(done.Pending, "\n  ")

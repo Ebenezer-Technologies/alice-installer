@@ -273,6 +273,26 @@ func sameYAML(t *testing.T, want, got []byte) bool {
 	return reflect.DeepEqual(wantData, gotData)
 }
 
+func TestEveryServiceRotatesItsLogs(t *testing.T) {
+	var file struct {
+		Services map[string]struct {
+			Logging any `yaml:"logging"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(assets.DockerComposeYAML, &file); err != nil {
+		t.Fatal(err)
+	}
+	if len(file.Services) == 0 {
+		t.Fatal("no services")
+	}
+	want := map[string]any{"driver": "json-file", "options": map[string]any{"max-size": "50m", "max-file": "3"}}
+	for name, service := range file.Services {
+		if !reflect.DeepEqual(service.Logging, want) {
+			t.Errorf("%s: logging = %v, want %v", name, service.Logging, want)
+		}
+	}
+}
+
 func TestSameYAML(t *testing.T) {
 	want := []byte("a: 'yes'\nb: [1, 2]\n")
 	if !sameYAML(t, want, []byte("b: [1, 2]\na: \"yes\"\n")) {

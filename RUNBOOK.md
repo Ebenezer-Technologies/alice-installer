@@ -212,6 +212,27 @@ That command does not add the GPU overlay; on a GPU server use the new installer
 
 An older installer with the new images leaves no backend, so always update the installer first.
 
+### Limit the container logs on an existing installation
+
+New installations keep at most 3 log files of 50 MB per service. `update` never rewrites an existing `docker-compose.yml`, so add these lines by hand to **every** service in it, at the same indentation as `image:`:
+
+```yaml
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
+```
+
+The limit only applies to containers created after the change; `restart` is not enough. In the workspace folder, check the file and create the containers again:
+
+```sh
+sudo docker compose config -q
+sudo docker compose up -d
+```
+
+On a GPU server run `alice-installer update` instead of the second command: it adds the GPU overlay (and also pulls new images). The services stop for a moment, the old logs are deleted with the old containers, and the data in the volumes is kept.
+
 ### In-place service restart (no image refresh)
 
 ```sh
@@ -261,7 +282,7 @@ Legacy restore is offered only after a confirmed interactive Migration selection
    - `legacy-database-has-other-clients`: the screen lists user and application; close those clients and run the installer again. A client that connects, writes and disconnects while the dump runs is not detected.
    - `final-backup-failed`: the screen names the backup step that failed.
    With the remove option the old container is only stopped here; it is removed after the migration ends well. If that removal fails, the success screen gives the command.
-2. The chosen ports are checked again (`stage=migration-port-check` recovers without asking). The deployment starts every service except `backend`, which is created but not started. The restore performs one cancellable **60-second** wait and starts `backend` only over the restored data, so it never accepts data that the restore would discard. Dump and restore steps have at least 30 minutes, more for large databases (at 512 KiB/s).
+2. The chosen ports are checked again (`stage=migration-port-check` recovers without asking). The deployment starts every service except `backend`, which is created but not started. The restore waits until the new PostgreSQL accepts connections (cancellable, at most **2 minutes**; a new database takes a while to initialize) and starts `backend` only over the restored data, so it never accepts data that the restore would discard. Dump and restore steps have at least 30 minutes, more for large databases (at 512 KiB/s).
 3. Names are immutable: application `backend` / `alice_backend`; database `postgresql-master` / `alice_postgresql-master`. PostgreSQL stays running; the installer never uses whole-stack shutdown or PostgreSQL service control.
 4. Before replacement, three validated custom-format backups are retained under `/opt/alice/backups/`: the first and the final legacy archive, and the target rollback archive. None is overwritten or deleted automatically.
 5. The target is destructively replaced: sessions are terminated, the database is dropped and recreated, then `pg_restore --exit-on-error --no-owner --no-privileges` restores the legacy archive. This is not a merge.
@@ -276,6 +297,9 @@ Data written since the migration stays only in the new database. The old Postgre
 2. `sudo docker update --restart=no alice_backend alice_web alice_postgresql-master`
 3. `sudo docker update --restart=always postgres_postgresql-master_1` (use the policy the success screen showed), then `sudo docker start postgres_postgresql-master_1`
 4. `sudo pm2 list`, `sudo pm2 start <id>` for each old Alice service, then `sudo pm2 save`
+5. `touch /opt/alice-media/migration-not-completed` (use the folder of `docker-compose.yml`; the success screen prints the full line). Without it the installer sees a migrated client and does not offer the migration again; run it too if you went back earlier without it. Run it as the user that runs the installer, **without `sudo`**: a file owned by root makes the next migration fail.
+
+Only create that file on a client that went back. The next migration replaces the new database with the data of the old one (a copy of the new one is kept in `/opt/alice/backups/`).
 
 ### Partial cutover recovery
 
@@ -288,6 +312,8 @@ A new attempt works from that state: while the workspace holds `migration-not-co
 ### Start the old system by hand
 
 The final screen prints these commands with the PM2 ids of this host. Write them down before leaving it.
+
+If the installer was killed (terminal closed, power cut), some new containers may not exist yet. `No such container` in steps 1 and 2 is then normal: go on with the next step.
 
 1. Stop the new services: `sudo docker stop alice_backend alice_websocket alice_web alice_postgresql-master`
 2. Keep them down after a reboot (the automatic recovery already did): `sudo docker update --restart=no alice_backend alice_web alice_postgresql-master`

@@ -86,18 +86,18 @@ func TestRestoreCoordinatorFailureMatrixKeepsBackendStopped(t *testing.T) {
 	}
 }
 
-func TestRestoreCoordinatorSuccessfulCutoverUsesExactWaitAndBackendOnly(t *testing.T) {
+func TestRestoreCoordinatorSuccessfulCutoverUsesBackendOnly(t *testing.T) {
 	f := newCoordinatorFakes()
 	coordinator := RestoreCoordinator{Waiter: f, EnvReader: f, Legacy: f, Target: f, Services: f, PostgreSQL: f, PostgreSQLIdentity: f, Replacement: f, Health: f, BackendStopped: f}
 	result := coordinator.Run(context.Background(), supportedRequest())
 	if result.Outcome != RestoreSucceeded || !result.Mutated || result.Rollback != RollbackNotRequired || !result.BackendHealthy || result.Code != "restore-succeeded" {
 		t.Fatalf("result = %#v", result)
 	}
-	if got, want := f.calls, []string{"wait", "postgres-identity", "stop:backend", "env", "legacy", "postgres-identity", "postgres", "target", "replace:legacy", "postgres-identity", "start:backend", "health"}; !sameStrings(got, want) {
+	if got, want := f.calls, []string{"postgres-identity", "stop:backend", "env", "legacy", "postgres", "postgres-identity", "target", "replace:legacy", "postgres-identity", "start:backend", "health"}; !sameStrings(got, want) {
 		t.Fatalf("calls = %v, want %v", got, want)
 	}
-	if len(f.waits) != 1 || f.waits[0] != 60*time.Second {
-		t.Fatalf("waits = %v", f.waits)
+	if len(f.waits) != 0 {
+		t.Fatalf("waits with a ready database = %v", f.waits)
 	}
 }
 
@@ -159,7 +159,7 @@ func TestRestoreCoordinatorRollbackProofsPrecedeBackendStopAndReplacement(t *tes
 			if result.Outcome != RestorePartialCutover || result.Rollback != RollbackFailed || result.Code != "restore-rollback-postgres" || f.replacements != 1 || f.stops != 1 || f.backendRunning {
 				t.Fatalf("result = %#v, replacements = %d, stops = %d, running = %t, calls = %v", result, f.replacements, f.stops, f.backendRunning, f.calls)
 			}
-			want := []string{"wait", "postgres-identity", "stop:backend", "env", "legacy", "postgres-identity", "postgres", "target", "replace:legacy", "postgres-identity"}
+			want := []string{"postgres-identity", "stop:backend", "env", "legacy", "postgres", "postgres-identity", "target", "replace:legacy", "postgres-identity"}
 			if failure == "rollback-postgres" {
 				want = append(want, "postgres")
 			}
@@ -174,7 +174,7 @@ func TestRestoreCoordinatorRollbackCallsInOrder(t *testing.T) {
 	f := newCoordinatorFakes()
 	f.fail = "primary"
 	RestoreCoordinator{Waiter: f, EnvReader: f, Legacy: f, Target: f, Services: f, PostgreSQL: f, PostgreSQLIdentity: f, Replacement: f, Health: f, BackendStopped: f}.Run(context.Background(), supportedRequest())
-	want := []string{"wait", "postgres-identity", "stop:backend", "env", "legacy", "postgres-identity", "postgres", "target", "replace:legacy", "postgres-identity", "postgres", "stop:backend", "backend-stopped", "legacy", "postgres-identity", "postgres", "replace:target", "start:backend", "health"}
+	want := []string{"postgres-identity", "stop:backend", "env", "legacy", "postgres", "postgres-identity", "target", "replace:legacy", "postgres-identity", "postgres", "stop:backend", "backend-stopped", "legacy", "postgres-identity", "postgres", "replace:target", "start:backend", "health"}
 	if f.stops != 2 || f.replacements != 2 || !sameStrings(f.calls, want) {
 		t.Fatalf("stops = %d, replacements = %d, calls = %v, want %v", f.stops, f.replacements, f.calls, want)
 	}
@@ -197,17 +197,52 @@ func TestRestoreCoordinatorRollbackFailureAndPostMutationCancellationRemainParti
 	}
 }
 
+func TestRestoreCoordinatorWaitsForTheNewDatabaseToAcceptConnections(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		notReady int
+		code     string
+	}{
+		{name: "still initializing", notReady: 3, code: "restore-succeeded"},
+		{name: "never ready", notReady: 10000, code: "restore-postgres"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCoordinatorFakes()
+			f.notReady = tc.notReady
+			result := RestoreCoordinator{Waiter: f, EnvReader: f, Legacy: f, Target: f, Services: f, PostgreSQL: f, PostgreSQLIdentity: f, Replacement: f, Health: f, BackendStopped: f}.Run(context.Background(), supportedRequest())
+			if result.Code != tc.code {
+				t.Fatalf("result = %#v", result)
+			}
+			var paused time.Duration
+			for _, pause := range f.waits {
+				paused += pause
+			}
+			if tc.code == "restore-succeeded" {
+				if len(f.waits) != tc.notReady || paused >= time.Minute {
+					t.Fatalf("waits = %v", f.waits)
+				}
+				return
+			}
+			if paused != 2*time.Minute || result.FailedStage != StagePostgresCheck || result.Mutated || f.replacements != 0 || coordinatorContains(f.calls, "target") || coordinatorContains(f.calls, "start:backend") {
+				t.Fatalf("paused = %v, result = %#v", paused, result)
+			}
+		})
+	}
+}
+
 func TestRestoreCoordinatorCancellationAndUnsupportedDoNotMutate(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
 	f := newCoordinatorFakes()
+	// Escape while the new database still initializes.
+	f.notReady, f.cancel = 1, cancel
 	coordinator := RestoreCoordinator{Waiter: f, EnvReader: f, Legacy: f, Target: f, Services: f, PostgreSQL: f, PostgreSQLIdentity: f, Replacement: f, Health: f, BackendStopped: f}
 	cancelled := coordinator.Run(ctx, supportedRequest())
 	if cancelled.Outcome != RestoreCancelledBeforeCutover || cancelled.FailedStage != StageWait || cancelled.Mutated || cancelled.Code != "restore-cancelled" {
 		t.Fatalf("cancelled = %#v", cancelled)
 	}
+	calls := len(f.calls)
 	unsupported := coordinator.Run(context.Background(), RestoreRequest{GOOS: "windows", GOARCH: "amd64"})
-	if unsupported.Outcome != RestoreUnsupported || unsupported.Code != "restore-unsupported" || len(f.calls) != 1 {
+	if unsupported.Outcome != RestoreUnsupported || unsupported.Code != "restore-unsupported" || len(f.calls) != calls {
 		t.Fatalf("unsupported = %#v, calls = %v", unsupported, f.calls)
 	}
 }
@@ -229,6 +264,8 @@ func TestRestoreCoordinatorRollbackRequiresProvenBackendStop(t *testing.T) {
 }
 
 type coordinatorFakes struct {
+	notReady         int
+	cancel           context.CancelFunc
 	calls            []string
 	waits            []time.Duration
 	fail             string
@@ -244,6 +281,9 @@ func newCoordinatorFakes() *coordinatorFakes { return &coordinatorFakes{} }
 func (f *coordinatorFakes) Wait(ctx context.Context, d time.Duration) error {
 	f.calls = append(f.calls, "wait")
 	f.waits = append(f.waits, d)
+	if f.cancel != nil {
+		f.cancel()
+	}
 	if f.fail == "wait" {
 		return errors.New("wait")
 	}
@@ -316,6 +356,13 @@ func (f *coordinatorFakes) Prove(_ context.Context, _ []string, _ string) error 
 }
 func (f *coordinatorFakes) Reachable(_ context.Context, _ workspace.TargetDatabaseConfig) error {
 	f.calls = append(f.calls, "postgres")
+	if f.fail == "wait" {
+		return errors.New("still initializing")
+	}
+	if f.notReady > 0 {
+		f.notReady--
+		return errors.New("still initializing")
+	}
 	if f.fail == "postgres" || (f.fail == "rollback-postgres" && f.replacements == 1) {
 		return errors.New("postgres")
 	}
