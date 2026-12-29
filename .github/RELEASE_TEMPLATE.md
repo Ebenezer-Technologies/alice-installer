@@ -19,7 +19,7 @@ The old `docker-compose.yml` contained a hardcoded `POSTGRES_PASSWORD` value tha
 **amd64 (x86-64)**:
 
 ```sh
-curl -LO https://github.com/Jcaltamar/alice-installer/releases/download/{{.Tag}}/alice-installer_{{.Version}}_linux_amd64.tar.gz
+curl -LO https://github.com/Ebenezer-Technologies/alice-installer/releases/download/{{.Tag}}/alice-installer_{{.Version}}_linux_amd64.tar.gz
 tar -xzf alice-installer_{{.Version}}_linux_amd64.tar.gz
 sha256sum -c checksums.txt
 chmod +x alice-installer
@@ -29,7 +29,7 @@ chmod +x alice-installer
 **arm64 (Raspberry Pi 4/5, AWS Graviton, etc.)**:
 
 ```sh
-curl -LO https://github.com/Jcaltamar/alice-installer/releases/download/{{.Tag}}/alice-installer_{{.Version}}_linux_arm64.tar.gz
+curl -LO https://github.com/Ebenezer-Technologies/alice-installer/releases/download/{{.Tag}}/alice-installer_{{.Version}}_linux_arm64.tar.gz
 tar -xzf alice-installer_{{.Version}}_linux_arm64.tar.gz
 sha256sum -c checksums.txt
 chmod +x alice-installer

@@ -24,7 +24,7 @@
 
 ```sh
 # Download the binary for your architecture
-curl -LO https://github.com/Jcaltamar/alice-installer/releases/latest/download/alice-installer_<version>_linux_amd64.tar.gz
+curl -LO https://github.com/Ebenezer-Technologies/alice-installer/releases/latest/download/alice-installer_<version>_linux_amd64.tar.gz
 tar -xzf alice-installer_<version>_linux_amd64.tar.gz
 chmod +x alice-installer
 
@@ -173,11 +173,13 @@ Or use [BFG Repo-Cleaner](https://rtyley.github.io/bfg-repo-cleaner/) to remove 
 
 ## Upgrade
 
+**From v0.6.29 or older:** releases are now published in `Ebenezer-Technologies/alice-installer`. Run the [installation line of the README](README.md#install-one-liner), then `alice-installer update`. The installer goes first, the new images of Alice after.
+
 ### Standard upgrade (new binary, in-place update)
 
 ```sh
 # Download and extract the new binary
-curl -LO https://github.com/Jcaltamar/alice-installer/releases/latest/download/alice-installer_<version>_linux_amd64.tar.gz
+curl -LO https://github.com/Ebenezer-Technologies/alice-installer/releases/latest/download/alice-installer_<version>_linux_amd64.tar.gz
 tar -xzf alice-installer_<version>_linux_amd64.tar.gz
 chmod +x alice-installer
 
