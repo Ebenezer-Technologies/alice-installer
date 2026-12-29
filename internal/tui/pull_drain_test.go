@@ -28,7 +28,7 @@ func TestPullDrainLoopReadsAllMessages(t *testing.T) {
 			{Service: "websocket", Status: "Pulled"},
 		},
 	}
-	m := NewPullModel(theme.Default(), runner, []string{"docker-compose.yml"}, ".env")
+	m := NewPullModel(theme.Default(), runner, []string{"docker-compose.yml"}, ".env", nil)
 
 	// Kick off Init. tea.Batch returns a Cmd that produces a batchMsg when
 	// invoked; we can't unwrap that here so instead we drive each cmd
@@ -36,7 +36,7 @@ func TestPullDrainLoopReadsAllMessages(t *testing.T) {
 	// drainNext() (first drain read). Pull is synchronous in the fake, so we
 	// can run the run cmd first to populate the channel, then drain.
 	runCmd := func() tea.Msg {
-		err := runner.Pull(nil, nil, "", m.progressCh)
+		err := runner.Pull(nil, nil, "", nil, m.progressCh)
 		close(m.progressCh)
 		if err != nil {
 			return InstallFailureMsg{Err: err, Stage: "pull"}
@@ -84,7 +84,7 @@ func TestPullDrainLoopReadsAllMessages(t *testing.T) {
 // individually when progress messages arrive, instead of the generic counter.
 func TestPullViewShowsPerServiceStatus(t *testing.T) {
 	runner := &compose.FakeComposeRunner{}
-	m := NewPullModel(theme.Default(), runner, []string{"docker-compose.yml"}, ".env")
+	m := NewPullModel(theme.Default(), runner, []string{"docker-compose.yml"}, ".env", nil)
 	m.services["backend"] = "Pulling"
 	m.services["web"] = "Pulled"
 

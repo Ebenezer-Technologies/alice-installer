@@ -283,7 +283,7 @@ func Run(ctx context.Context, cfg Config, deps Dependencies, out io.Writer) erro
 		progressCh := make(chan compose.PullProgressMsg, 64)
 		pullDone := make(chan error, 1)
 		go func() {
-			pullDone <- deps.Compose.Pull(ctx, composeFiles, envPath, progressCh)
+			pullDone <- deps.Compose.Pull(ctx, composeFiles, envPath, nil, progressCh)
 		}()
 		go func() {
 			for msg := range progressCh {
@@ -306,7 +306,7 @@ func Run(ctx context.Context, cfg Config, deps Dependencies, out io.Writer) erro
 		upCh := make(chan compose.UpProgressMsg, 64)
 		upDone := make(chan error, 1)
 		go func() {
-			upDone <- deps.Compose.Up(ctx, composeFiles, envPath, upCh)
+			upDone <- deps.Compose.Up(ctx, composeFiles, envPath, nil, upCh)
 		}()
 		go func() {
 			for msg := range upCh {

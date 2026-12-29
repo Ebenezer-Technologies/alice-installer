@@ -53,7 +53,7 @@ func (m Model) beginMigrationQuiescence() (Model, tea.Cmd) {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.quiescenceCancel = cancel
 	m.state = StateMigrationQuiescence
-	handoff := m.deps.MigrationHandoff
+	handoff, runner := m.deps.MigrationHandoff, m.deps.Compose
 	backup := migration.BackupRef{DumpPath: m.backupResult.DumpPath, ManifestPath: m.backupResult.ManifestPath, SHA256: m.backupResult.SHA256, Size: m.backupResult.Size}
 	return m, func() (msg tea.Msg) {
 		defer func() {
@@ -61,6 +61,11 @@ func (m Model) beginMigrationQuiescence() (Model, tea.Cmd) {
 				msg = MigrationQuiescenceCompletedMsg{Err: errors.New("migration quiescence failed")}
 			}
 		}()
+		// Checked before anything is stopped: after a later failure the migration
+		// is not offered again. An inspection error leaves the conflict to "up".
+		if stopped, err := runner.StoppedLegacyServices(ctx); err == nil && len(stopped) > 0 {
+			return MigrationQuiescenceCompletedMsg{Err: stoppedLegacyError(stopped)}
+		}
 		lease, err := handoff.Begin(ctx, backup, m.backupPlan.ContainerID(), m.containerDisposition)
 		return MigrationQuiescenceCompletedMsg{Lease: lease, Err: err}
 	}
@@ -141,7 +146,23 @@ func boundedRecoveryCode(recovery installation.PM2Recovery, err error) string {
 	return "pm2-recovery-unproven"
 }
 
+// stoppedLegacyError lists legacy services whose stopped container holds the name.
+type stoppedLegacyError []string
+
+func (e stoppedLegacyError) Error() string {
+	var message strings.Builder
+	message.WriteString("Nothing was stopped, removed or renamed.\n")
+	for _, service := range e {
+		fmt.Fprintf(&message, "The stopped container alice_%[1]s holds the name the new %[1]s needs. To keep using it: sudo docker start alice_%[1]s. To have a new one created instead: sudo docker rm alice_%[1]s.\n", service)
+	}
+	message.WriteString("Then run the installer again.")
+	return message.String()
+}
+
 func boundedQuiescenceCode(err error) string {
+	if errors.As(err, new(stoppedLegacyError)) {
+		return "legacy-container-stopped"
+	}
 	var failure installation.QuiescenceError
 	if errors.As(err, &failure) {
 		switch failure.Code {
@@ -184,6 +205,10 @@ func (m Model) migrationTerminalView() string {
 		message.WriteString("Original failure: stage=" + m.originalFailure.Stage + " code=" + code + "\n")
 	}
 	message.WriteString("Recovery status: " + m.migrationRecoveryCode + "\n")
+	var stopped stoppedLegacyError
+	if m.originalFailure != nil && errors.As(m.originalFailure.Err, &stopped) {
+		message.WriteString("\n" + stopped.Error() + "\n\n")
+	}
 	if m.deps.LogPath != "" {
 		message.WriteString("Log: " + m.deps.LogPath + "\n")
 	}

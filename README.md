@@ -39,11 +39,13 @@ Migration is available only after interactive confirmation on Linux amd64/arm64.
 
 Before destructive replacement, the installer retains two validated custom-format backups under `/opt/alice/backups/`: the legacy dump and a newly created target rollback backup. It explicitly drops and recreates the target database, then restores with fail-fast `pg_restore --exit-on-error --no-owner --no-privileges`; it never merges data. A successful restore also requires a fresh connection, a non-system application table, PostgreSQL reachability, and backend health.
 
-Any failure, cancellation, or abandoned migration after PM2 quiescence first completes database rollback when required, then attempts bounded recovery of exactly the PM2 identities it stopped. Final `InstallSuccessMsg` is the only completion that retains the proven legacy PM2 set stopped. Any database failure after replacement begins is an explicit partial cutover. The installer automatically restores only the validated target rollback backup, retains both backups, and starts `backend` only after recovery is healthy. If recovery cannot be proven, PostgreSQL remains running and `backend` remains stopped; follow `RUNBOOK.md`. Passwords, raw dump output, command output, and pgpass paths are never shown.
+Any failure, cancellation, or abandoned migration after PM2 quiescence first attempts database rollback when required, then attempts bounded recovery of exactly the PM2 identities it stopped. Final `InstallSuccessMsg` is the only completion that retains the proven legacy PM2 set stopped. Any database failure after replacement begins is an explicit partial cutover. The installer then starts an automatic rollback, but today it cannot finish with real Compose: it stops at the step that proves `backend` is stopped (`restore-rollback-stop`), because `compose ps` does not list a stopped container. Nothing is restored automatically: the database stays as the migration left it (migrated data, possibly incomplete), both backups are retained, PostgreSQL keeps running and `backend` is not started again; follow `RUNBOOK.md`. Passwords, raw dump output, command output, and pgpass paths are never shown.
 
 Install, Update, Restart, `--dry-run`, unattended/headless, Windows, and unsupported-platform routes remain unchanged and cannot invoke restore. Feature rollback removes the interactive restore action only; it never deletes operator backups.
 
 ## Update or restart an existing installation
+
+A migration keeps the legacy `alice_redis` and `alice_rtsp` containers that are running. If one of them is stopped, the migration ends before it stops anything and says how to start or remove it. Later, `update` leaves out of pull, deploy and health check any of the two that another Compose project is running, and says that it was not updated.
 
 Use `alice-installer update` to refresh containers using the existing workspace artifacts from a prior install.
 

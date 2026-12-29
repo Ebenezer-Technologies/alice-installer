@@ -4,8 +4,9 @@ import "context"
 
 // Call records a compose invocation for assertion in tests.
 type Call struct {
-	Files   []string
-	EnvFile string
+	Files    []string
+	EnvFile  string
+	Services []string
 }
 
 // FakeComposeRunner is a test double for ComposeRunner.
@@ -25,8 +26,13 @@ type FakeComposeRunner struct {
 	// Both Status (Health column) and State (lifecycle column) are honoured
 	// by compose.IsReady — set both fields in tests that exercise the
 	// State-aware acceptance rule.
-	Healths   []ServiceHealth
-	HealthErr error
+	Healths     []ServiceHealth
+	HealthErr   error
+	LegacyPorts map[int]string
+	// Legacy redis and rtsp: stopped ones, and those another project runs.
+	Stopped    []string
+	Kept, Rest []string
+	LegacyErr  error
 
 	PullCalls         []Call
 	UpCalls           []Call
@@ -43,11 +49,11 @@ func (f *FakeComposeRunner) Version(_ context.Context) (Version, error) {
 }
 
 // Pull sends PullProgressMsgs to the progress channel then returns PullErr.
-func (f *FakeComposeRunner) Pull(_ context.Context, files []string, envFile string, progress chan<- PullProgressMsg) error {
+func (f *FakeComposeRunner) Pull(_ context.Context, files []string, envFile string, services []string, progress chan<- PullProgressMsg) error {
 	f.PullCalls = append(f.PullCalls, Call{})
 	if len(f.PullCalls) > 0 {
 		last := len(f.PullCalls) - 1
-		f.PullCalls[last] = Call{Files: append([]string(nil), files...), EnvFile: envFile}
+		f.PullCalls[last] = Call{Files: append([]string(nil), files...), EnvFile: envFile, Services: append([]string(nil), services...)}
 	}
 	f.CallOrder = append(f.CallOrder, "pull")
 	for _, m := range f.PullProgressMsgs {
@@ -57,11 +63,11 @@ func (f *FakeComposeRunner) Pull(_ context.Context, files []string, envFile stri
 }
 
 // Up sends UpProgressMsgs to the progress channel then returns UpErr.
-func (f *FakeComposeRunner) Up(_ context.Context, files []string, envFile string, progress chan<- UpProgressMsg) error {
+func (f *FakeComposeRunner) Up(_ context.Context, files []string, envFile string, services []string, progress chan<- UpProgressMsg) error {
 	f.UpCalls = append(f.UpCalls, Call{})
 	if len(f.UpCalls) > 0 {
 		last := len(f.UpCalls) - 1
-		f.UpCalls[last] = Call{Files: append([]string(nil), files...), EnvFile: envFile}
+		f.UpCalls[last] = Call{Files: append([]string(nil), files...), EnvFile: envFile, Services: append([]string(nil), services...)}
 	}
 	f.CallOrder = append(f.CallOrder, "up")
 	for _, m := range f.UpProgressMsgs {
@@ -103,4 +109,16 @@ func (f *FakeComposeRunner) StartService(_ context.Context, files []string, envF
 // HealthStatus returns Healths, HealthErr.
 func (f *FakeComposeRunner) HealthStatus(_ context.Context, _ []string, _ string) ([]ServiceHealth, error) {
 	return f.Healths, f.HealthErr
+}
+
+func (f *FakeComposeRunner) LegacyServicePorts(_ context.Context) (map[int]string, error) {
+	return f.LegacyPorts, nil
+}
+
+func (f *FakeComposeRunner) StoppedLegacyServices(context.Context) ([]string, error) {
+	return f.Stopped, f.LegacyErr
+}
+
+func (f *FakeComposeRunner) LegacyElsewhere(context.Context, []string, string) ([]string, []string, error) {
+	return f.Kept, f.Rest, f.LegacyErr
 }

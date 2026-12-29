@@ -6,6 +6,7 @@ services:
     command: ["postgres", "-p", "${POSTGRES_PORT}","-c", "shared_buffers=256MB",
       "-c", "work_mem=4MB",
       "-c", "maintenance_work_mem=64MB"]
+    shm_size: 3gb
     environment:
       - POSTGRES_USER=${POSTGRES_USER}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}

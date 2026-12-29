@@ -46,10 +46,11 @@ func Run(ctx context.Context, cfg Config, deps Dependencies, out io.Writer) erro
 		fmt.Fprintf(out, "[auth] wrote %s\n", path)
 	}
 
-	if err := runPull(ctx, deps, files, resolved.EnvFile, out); err != nil {
+	services := servicesToUpdate(ctx, deps, files, resolved.EnvFile, out)
+	if err := runPull(ctx, deps, files, resolved.EnvFile, services, out); err != nil {
 		return err
 	}
-	if err := runDeploy(ctx, deps, files, resolved.EnvFile, out); err != nil {
+	if err := runDeploy(ctx, deps, files, resolved.EnvFile, services, out); err != nil {
 		return err
 	}
 	if err := runVerify(ctx, cfg, deps, files, resolved.EnvFile, out); err != nil {
@@ -58,12 +59,27 @@ func Run(ctx context.Context, cfg Config, deps Dependencies, out io.Writer) erro
 	return nil
 }
 
-func runPull(ctx context.Context, deps Dependencies, files []string, envFile string, out io.Writer) error {
+// servicesToUpdate leaves out the redis and rtsp that a legacy project still runs;
+// nil means every service.
+func servicesToUpdate(ctx context.Context, deps Dependencies, files []string, envFile string, out io.Writer) []string {
+	kept, rest, err := deps.Compose.LegacyElsewhere(ctx, files, envFile)
+	if err != nil {
+		// A name that is really taken still fails in "up".
+		fmt.Fprintf(out, "[update] could not check for redis and rtsp of another project: %v\n", err)
+		return nil
+	}
+	for _, service := range kept {
+		fmt.Fprintf(out, "[update] %s is run by another Compose project: alice_%s is left as it is and is NOT updated\n", service, service)
+	}
+	return rest
+}
+
+func runPull(ctx context.Context, deps Dependencies, files []string, envFile string, services []string, out io.Writer) error {
 	progress := make(chan compose.PullProgressMsg, 64)
 	done := make(chan error, 1)
 
 	go func() {
-		done <- deps.Compose.Pull(ctx, files, envFile, progress)
+		done <- deps.Compose.Pull(ctx, files, envFile, services, progress)
 		close(progress)
 	}()
 
@@ -79,12 +95,12 @@ func runPull(ctx context.Context, deps Dependencies, files []string, envFile str
 	return nil
 }
 
-func runDeploy(ctx context.Context, deps Dependencies, files []string, envFile string, out io.Writer) error {
+func runDeploy(ctx context.Context, deps Dependencies, files []string, envFile string, services []string, out io.Writer) error {
 	progress := make(chan compose.UpProgressMsg, 64)
 	done := make(chan error, 1)
 
 	go func() {
-		done <- deps.Compose.Up(ctx, files, envFile, progress)
+		done <- deps.Compose.Up(ctx, files, envFile, services, progress)
 		close(progress)
 	}()
 

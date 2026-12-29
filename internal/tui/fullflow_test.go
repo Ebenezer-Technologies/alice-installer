@@ -105,10 +105,7 @@ func TestFullFlowHappyPath(t *testing.T) {
 			{Service: "backend", Status: "Started"},
 			{Service: "web", Status: "Started"},
 		},
-		Healths: []compose.ServiceHealth{
-			{Service: "backend", Status: "healthy", State: "running"},
-			{Service: "web", Status: "healthy", State: "running"},
-		},
+		Healths: allServicesHealthy(),
 	}
 
 	m := NewModel(buildFullFlowDeps(fw, runner))
@@ -461,4 +458,12 @@ func driveFullFlowToEnvWrite(t *testing.T, m Model, workspace string, selected m
 		t.Fatalf("after PortsConfirmedMsg state = %v, want StateEnvWrite", m.state)
 	}
 	return m, cmd
+}
+
+func allServicesHealthy() []compose.ServiceHealth {
+	var healths []compose.ServiceHealth
+	for _, name := range compose.AllServices() {
+		healths = append(healths, compose.ServiceHealth{Service: name, Status: "healthy", State: "running"})
+	}
+	return healths
 }

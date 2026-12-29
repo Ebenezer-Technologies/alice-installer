@@ -45,7 +45,7 @@ func migrationModelAfterPull(t *testing.T, validator *fakeMigrationAuthorization
 	m.migrationLease = &migration.PreInstallMigrationLease{}
 	m.composeFiles = []string{"compose.yml"}
 	m.envPath = ".env"
-	m.pull = NewPullModel(deps.Theme, runner, m.composeFiles, m.envPath)
+	m.pull = NewPullModel(deps.Theme, runner, m.composeFiles, m.envPath, m.composeServices)
 	if msg := m.pull.runPull(); msg != (PullCompleteMsg{}) {
 		t.Fatalf("pull result = %#v, want PullCompleteMsg", msg)
 	}

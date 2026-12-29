@@ -25,15 +25,16 @@ import (
 //   - On PullCompleteMsg → done=true, emits DeployStartedMsg.
 //   - On InstallFailureMsg → surfaced via err.
 type PullModel struct {
-	theme      theme.Theme
-	compose    compose.ComposeRunner
-	files      []string
-	envFile    string
-	spinner    spinner.Model
-	services   map[string]string // service → last status
-	err        error
-	done       bool
-	progressCh chan compose.PullProgressMsg
+	theme            theme.Theme
+	compose          compose.ComposeRunner
+	files            []string
+	envFile          string
+	selectedServices []string
+	spinner          spinner.Model
+	services         map[string]string // service → last status
+	err              error
+	done             bool
+	progressCh       chan compose.PullProgressMsg
 }
 
 // NewPullModel constructs a PullModel. The progress channel is created here so
@@ -43,18 +44,20 @@ func NewPullModel(
 	runner compose.ComposeRunner,
 	files []string,
 	envFile string,
+	services []string,
 ) PullModel {
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
 	sp.Style = lipgloss.NewStyle().Foreground(lipgloss.Color(string(theme.ColorPrimary)))
 	return PullModel{
-		theme:      th,
-		compose:    runner,
-		files:      files,
-		envFile:    envFile,
-		spinner:    sp,
-		services:   make(map[string]string),
-		progressCh: make(chan compose.PullProgressMsg, 64),
+		theme:            th,
+		compose:          runner,
+		files:            files,
+		envFile:          envFile,
+		selectedServices: append([]string(nil), services...),
+		spinner:          sp,
+		services:         make(map[string]string),
+		progressCh:       make(chan compose.PullProgressMsg, 64),
 	}
 }
 
@@ -63,7 +66,7 @@ func NewPullModel(
 func (p PullModel) Init() tea.Cmd {
 	ch := p.progressCh
 	runCmd := func() tea.Msg {
-		err := p.compose.Pull(context.Background(), p.files, p.envFile, ch)
+		err := p.compose.Pull(context.Background(), p.files, p.envFile, p.selectedServices, ch)
 		close(ch)
 		if err != nil {
 			return InstallFailureMsg{Err: err, Stage: "pull"}
@@ -77,7 +80,7 @@ func (p PullModel) Init() tea.Cmd {
 // It returns the terminal message (PullCompleteMsg or InstallFailureMsg).
 func (p PullModel) runPull() tea.Msg {
 	ch := make(chan compose.PullProgressMsg, 64)
-	err := p.compose.Pull(context.Background(), p.files, p.envFile, ch)
+	err := p.compose.Pull(context.Background(), p.files, p.envFile, p.selectedServices, ch)
 	close(ch)
 	if err != nil {
 		return InstallFailureMsg{Err: err, Stage: "pull"}

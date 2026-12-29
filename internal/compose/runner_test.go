@@ -131,7 +131,7 @@ func TestCLICompose_Pull_StreamsProgress(t *testing.T) {
 	c := compose.NewCLICompose(nil, streamer)
 
 	ch := make(chan compose.PullProgressMsg, 10)
-	err := c.Pull(context.Background(), []string{"docker-compose.yml"}, ".env", ch)
+	err := c.Pull(context.Background(), []string{"docker-compose.yml"}, ".env", nil, ch)
 	if err != nil {
 		t.Fatalf("Pull() error = %v, want nil", err)
 	}
@@ -152,7 +152,7 @@ func TestCLICompose_Pull_ErrorPropagated(t *testing.T) {
 	c := compose.NewCLICompose(nil, streamer)
 
 	ch := make(chan compose.PullProgressMsg, 10)
-	err := c.Pull(context.Background(), []string{"docker-compose.yml"}, ".env", ch)
+	err := c.Pull(context.Background(), []string{"docker-compose.yml"}, ".env", nil, ch)
 	if !errors.Is(err, wantErr) {
 		t.Errorf("Pull() error = %v, want %v", err, wantErr)
 	}
@@ -172,7 +172,7 @@ func TestCLICompose_Up_StreamsProgress(t *testing.T) {
 	c := compose.NewCLICompose(nil, streamer)
 
 	ch := make(chan compose.UpProgressMsg, 10)
-	err := c.Up(context.Background(), []string{"docker-compose.yml"}, ".env", ch)
+	err := c.Up(context.Background(), []string{"docker-compose.yml"}, ".env", nil, ch)
 	if err != nil {
 		t.Fatalf("Up() error = %v, want nil", err)
 	}
@@ -193,7 +193,7 @@ func TestCLICompose_Up_ErrorPropagated(t *testing.T) {
 	c := compose.NewCLICompose(nil, streamer)
 
 	ch := make(chan compose.UpProgressMsg, 10)
-	err := c.Up(context.Background(), []string{"docker-compose.yml"}, ".env", ch)
+	err := c.Up(context.Background(), []string{"docker-compose.yml"}, ".env", nil, ch)
 	if !errors.Is(err, wantErr) {
 		t.Errorf("Up() error = %v, want %v", err, wantErr)
 	}
@@ -207,7 +207,7 @@ func TestCLICompose_Up_CapturesBoundedStderrTail(t *testing.T) {
 	}
 	c := compose.NewCLICompose(nil, stderrStreamingRunner{lines: lines, err: wantErr})
 
-	err := c.Up(context.Background(), []string{"docker-compose.yml"}, ".env", make(chan compose.UpProgressMsg, 1))
+	err := c.Up(context.Background(), []string{"docker-compose.yml"}, ".env", nil, make(chan compose.UpProgressMsg, 1))
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("Up() error = %v, want wrapped %v", err, wantErr)
 	}
@@ -426,6 +426,36 @@ func TestFakeComposeRunner_ImplementsInterface(t *testing.T) {
 	t.Log("FakeComposeRunner implements ComposeRunner")
 }
 
+type sequenceCommandRunner struct {
+	outputs [][]byte
+	args    [][]string
+}
+
+func (r *sequenceCommandRunner) Run(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+	r.args = append(r.args, append([]string(nil), args...))
+	output := r.outputs[len(r.args)-1]
+	return output, nil, nil
+}
+
+func TestCLIComposeLegacyServicePortsRequiresExactHostNetworkEvidence(t *testing.T) {
+	redisID, rtspID := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	list := fmt.Sprintf("{\"ID\":%q,\"Names\":\"alice_redis\",\"Image\":\"redis:7-alpine\",\"Labels\":\"com.docker.compose.service=redis\"}\n{\"ID\":%q,\"Names\":\"alice_rtsp\",\"Image\":\"bluenviron/mediamtx:latest-ffmpeg\",\"Labels\":\"com.docker.compose.service=rtsp\"}\n", redisID, rtspID)
+	inspect := fmt.Sprintf("{\"ID\":%q,\"Name\":\"/alice_redis\",\"Config\":{\"Image\":\"redis:7-alpine\",\"Labels\":{\"com.docker.compose.service\":\"redis\"}},\"HostConfig\":{\"NetworkMode\":\"host\"},\"State\":{\"Running\":true}}\n{\"ID\":%q,\"Name\":\"/alice_rtsp\",\"Config\":{\"Image\":\"bluenviron/mediamtx:latest-ffmpeg\",\"Labels\":{\"com.docker.compose.service\":\"rtsp\"}},\"HostConfig\":{\"NetworkMode\":\"host\"},\"State\":{\"Running\":true}}\n", redisID, rtspID)
+	runner := &sequenceCommandRunner{outputs: [][]byte{[]byte(list), []byte(inspect)}}
+
+	owners, err := compose.NewCLICompose(runner, nil).LegacyServicePorts(context.Background())
+	if err != nil {
+		t.Fatalf("LegacyServicePorts() error = %v", err)
+	}
+	if len(owners) != 7 || owners[6379] != compose.RedisService || owners[8554] != compose.RTSPService || owners[8189] != compose.RTSPService {
+		t.Fatalf("legacy owners = %#v, want fixed host-network service ports", owners)
+	}
+	runner = &sequenceCommandRunner{outputs: [][]byte{[]byte(list), []byte(strings.Replace(inspect, `"Running":true`, `"Running":false`, 1))}}
+	if owners, err = compose.NewCLICompose(runner, nil).LegacyServicePorts(context.Background()); err == nil || owners != nil {
+		t.Fatalf("stopped inspect evidence = %#v, %v; want rejection", owners, err)
+	}
+}
+
 func equalArgs(got, want []string) bool {
 	if len(got) != len(want) {
 		return false
@@ -450,7 +480,7 @@ func TestFakeComposeRunner_PullSendsProgressAndReturnsErr(t *testing.T) {
 	}
 
 	ch := make(chan compose.PullProgressMsg, 10)
-	err := fake.Pull(context.Background(), nil, "", ch)
+	err := fake.Pull(context.Background(), nil, "", nil, ch)
 	if !errors.Is(err, wantErr) {
 		t.Errorf("Pull() error = %v, want %v", err, wantErr)
 	}
@@ -476,7 +506,7 @@ func TestCLIComposePullPublishesStderrProgressAndPreservesFailure(t *testing.T) 
 	runner := compose.NewCLICompose(nil, streamer)
 	progress := make(chan compose.PullProgressMsg, 2)
 
-	err := runner.Pull(context.Background(), []string{"compose.yml"}, ".env", progress)
+	err := runner.Pull(context.Background(), []string{"compose.yml"}, ".env", nil, progress)
 	if !errors.Is(err, runErr) {
 		t.Fatalf("Pull() error = %v, want wrapped %v", err, runErr)
 	}
@@ -504,7 +534,7 @@ func TestFakeComposeRunner_UpSendsProgressAndReturnsErr(t *testing.T) {
 	}
 
 	ch := make(chan compose.UpProgressMsg, 10)
-	err := fake.Up(context.Background(), nil, "", ch)
+	err := fake.Up(context.Background(), nil, "", nil, ch)
 	if err != nil {
 		t.Fatalf("Up() unexpected error: %v", err)
 	}

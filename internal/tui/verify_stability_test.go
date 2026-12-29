@@ -27,11 +27,11 @@ func TestVerifyModelWaitsTheSharedDefault(t *testing.T) {
 }
 
 func buildVerifyModelDefault() VerifyModel {
-	return NewVerifyModel(theme.Default(), &compose.FakeComposeRunner{}, nil, "")
+	return NewVerifyModel(theme.Default(), &compose.FakeComposeRunner{}, nil, "", nil)
 }
 
 func TestVerifyModelRestartLoopEndsInFailure(t *testing.T) {
-	m := buildVerifyModel(&compose.FakeComposeRunner{}, time.Minute)
+	m := buildVerifyModel(&compose.FakeComposeRunner{Healths: []compose.ServiceHealth{{Service: "backend"}}}, time.Minute)
 	m.compose = &crashLooping{}
 	for range 100 {
 		updated, cmd := m.Update(HealthTickMsg{})

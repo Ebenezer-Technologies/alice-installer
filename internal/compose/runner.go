@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jcaltamar/alice-installer/internal/platform"
 )
@@ -21,7 +23,16 @@ const (
 	BackendService      = "backend"
 	PostgreSQLService   = "postgresql-master"
 	PostgreSQLContainer = "alice_postgresql-master"
+	WebsocketService    = "websocket"
+	WebService          = "web"
+	RTSPService         = "rtsp"
+	RedisService        = "redis"
 )
+
+var allServices = []string{PostgreSQLService, BackendService, WebsocketService, WebService, RTSPService, RedisService}
+
+// AllServices returns the baseline Compose service order used for explicit deployment.
+func AllServices() []string { return append([]string(nil), allServices...) }
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -78,13 +89,182 @@ type UpProgressMsg struct {
 // ComposeRunner is the interface for driving Docker Compose operations.
 type ComposeRunner interface {
 	Version(ctx context.Context) (Version, error)
-	Pull(ctx context.Context, files []string, envFile string, progress chan<- PullProgressMsg) error
-	Up(ctx context.Context, files []string, envFile string, progress chan<- UpProgressMsg) error
+	Pull(ctx context.Context, files []string, envFile string, services []string, progress chan<- PullProgressMsg) error
+	Up(ctx context.Context, files []string, envFile string, services []string, progress chan<- UpProgressMsg) error
 	Restart(ctx context.Context, files []string, envFile string) error
 	Down(ctx context.Context, files []string, envFile string) error
 	StopService(ctx context.Context, files []string, envFile, service string) error
 	StartService(ctx context.Context, files []string, envFile, service string) error
 	HealthStatus(ctx context.Context, files []string, envFile string) ([]ServiceHealth, error)
+	LegacyServicePorts(ctx context.Context) (map[int]string, error)
+	StoppedLegacyServices(ctx context.Context) ([]string, error)
+	LegacyElsewhere(ctx context.Context, files []string, envFile string) (kept, rest []string, err error)
+}
+type legacyContainerRow struct {
+	ID, Names, Image, Labels string
+}
+type legacyInspectRow struct {
+	ID, Name string
+	Config   struct {
+		Image  string
+		Labels map[string]string
+	}
+	HostConfig struct{ NetworkMode string }
+	State      struct {
+		Running bool
+		Status  string
+	}
+}
+
+// legacyContainer is a redis or rtsp container that passed the identity checks.
+type legacyContainer struct {
+	service, project string
+	running          bool
+}
+
+// legacyContainers identifies the alice_redis and alice_rtsp containers: the
+// running ones, or with all also those that only hold the name.
+func (c *CLICompose) legacyContainers(ctx context.Context, all bool) ([]legacyContainer, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	list := []string{"container", "ls", "--no-trunc", "--filter", "status=running", "--format", "{{json .}}"}
+	if all {
+		list = []string{"container", "ls", "--no-trunc", "--all", "--format", "{{json .}}"}
+	}
+	stdout, _, err := c.runner.Run(ctx, "docker", list...)
+	if err != nil {
+		return nil, fmt.Errorf("legacy service inspection failed: %w", err)
+	}
+	candidates, ids := make(map[string]string), []string{}
+	scanner := bufio.NewScanner(bytes.NewReader(stdout))
+	for scanner.Scan() {
+		var row legacyContainerRow
+		if json.Unmarshal(scanner.Bytes(), &row) != nil || row.ID != "" && !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(row.ID) {
+			return nil, fmt.Errorf("legacy service inspection returned malformed output")
+		}
+		service := ""
+		switch {
+		case row.Names == "alice_redis" && row.Image == "redis:7-alpine" && hasExactLabel(row.Labels, RedisService):
+			service = RedisService
+		case row.Names == "alice_rtsp" && row.Image == "bluenviron/mediamtx:latest-ffmpeg" && hasExactLabel(row.Labels, RTSPService):
+			service = RTSPService
+		}
+		if service != "" {
+			if row.ID == "" || candidates[row.ID] != "" {
+				return nil, fmt.Errorf("legacy service identity is ambiguous")
+			}
+			candidates[row.ID] = service
+			ids = append(ids, row.ID)
+		}
+	}
+	if scanner.Err() != nil || len(candidates) == 0 {
+		return nil, nil
+	}
+	args := append([]string{"container", "inspect", "--format", "{{json .}}"}, ids...)
+	stdout, _, err = c.runner.Run(ctx, "docker", args...)
+	if err != nil {
+		return nil, fmt.Errorf("legacy service inspection output unreadable")
+	}
+	found, seen := []legacyContainer{}, make(map[string]bool)
+	scanner = bufio.NewScanner(bytes.NewReader(stdout))
+	for scanner.Scan() {
+		var row legacyInspectRow
+		if json.Unmarshal(scanner.Bytes(), &row) != nil || seen[row.ID] {
+			return nil, fmt.Errorf("legacy service inspection returned malformed output")
+		}
+		service := candidates[row.ID]
+		if service == "" || !all && !row.State.Running || row.Name != "/alice_"+service || row.Config.Labels["com.docker.compose.service"] != service || row.HostConfig.NetworkMode != "host" || service == RedisService && row.Config.Image != "redis:7-alpine" || service == RTSPService && row.Config.Image != "bluenviron/mediamtx:latest-ffmpeg" {
+			return nil, fmt.Errorf("legacy service identity is untrusted")
+		}
+		seen[row.ID] = true
+		found = append(found, legacyContainer{service: service, project: row.Config.Labels["com.docker.compose.project"], running: !all || row.State.Status == "running"})
+	}
+	if scanner.Err() != nil || len(seen) != len(candidates) {
+		return nil, fmt.Errorf("legacy service inspection output incomplete")
+	}
+	return found, nil
+}
+
+// LegacyServicePorts maps the ports of the running legacy redis and rtsp to their service.
+func (c *CLICompose) LegacyServicePorts(ctx context.Context) (map[int]string, error) {
+	containers, err := c.legacyContainers(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	owners := make(map[int]string)
+	for _, container := range containers {
+		ports := []int{6379}
+		if container.service == RTSPService {
+			ports = []int{8554, 1935, 8888, 8889, 8890, 8189}
+		}
+		for _, port := range ports {
+			owners[port] = container.service
+		}
+	}
+	return owners, nil
+}
+
+// StoppedLegacyServices names the legacy redis and rtsp that are not running
+// but still hold their container name, so a new one cannot be created.
+func (c *CLICompose) StoppedLegacyServices(ctx context.Context) ([]string, error) {
+	containers, err := c.legacyContainers(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	var stopped []string
+	for _, container := range containers {
+		if !container.running {
+			stopped = append(stopped, container.service)
+		}
+	}
+	slices.Sort(stopped)
+	return stopped, nil
+}
+
+// LegacyElsewhere splits the configured services: kept are the redis and rtsp
+// that another Compose project runs, rest are all the others. Both are empty
+// when there is nothing to keep.
+func (c *CLICompose) LegacyElsewhere(ctx context.Context, files []string, envFile string) ([]string, []string, error) {
+	containers, err := c.legacyContainers(ctx, true)
+	if err != nil || len(containers) == 0 {
+		return nil, nil, err
+	}
+	stdout, _, err := c.runner.Run(ctx, "docker", baseArgs(files, envFile, "config", "--format", "json")...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("docker compose config failed: %w", err)
+	}
+	var project struct {
+		Name     string
+		Services map[string]json.RawMessage
+	}
+	if json.Unmarshal(stdout, &project) != nil {
+		return nil, nil, fmt.Errorf("docker compose config returned malformed output")
+	}
+	var kept, rest []string
+	for _, container := range containers {
+		if _, configured := project.Services[container.service]; configured && container.running && container.project != project.Name {
+			kept = append(kept, container.service)
+		}
+	}
+	if len(kept) == 0 {
+		return nil, nil, nil
+	}
+	slices.Sort(kept)
+	for service := range project.Services {
+		if !slices.Contains(kept, service) {
+			rest = append(rest, service)
+		}
+	}
+	slices.Sort(rest)
+	return kept, rest, nil
+}
+func hasExactLabel(labels, service string) bool {
+	for _, label := range strings.Split(labels, ",") {
+		if strings.TrimSpace(label) == "com.docker.compose.service="+service {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------------------------------------------------------------------------
@@ -154,12 +334,13 @@ func (c *CLICompose) Version(ctx context.Context) (Version, error) {
 // Closes the channel when done. Returns any execution error.
 // On failure, stderr is captured and appended to the error so the user can see
 // the actual cause (e.g. "manifest unknown", "pull access denied").
-func (c *CLICompose) Pull(ctx context.Context, files []string, envFile string, progress chan<- PullProgressMsg) error {
+func (c *CLICompose) Pull(ctx context.Context, files []string, envFile string, services []string, progress chan<- PullProgressMsg) error {
 	args := append([]string{"compose", "--progress", "plain"}, ComposeArgs(files)...)
 	if envFile != "" {
 		args = append(args, "--env-file", envFile)
 	}
 	args = append(args, "pull")
+	args = append(args, services...)
 	var stderrBuf []string
 	handleProgress := func(line string) PullProgressMsg {
 		msg, _ := parsePullProgress(line)
@@ -314,8 +495,9 @@ func formatPullProgress(msg PullProgressMsg) string {
 }
 
 // Up streams `docker compose up --detach` output; sends one UpProgressMsg per line.
-func (c *CLICompose) Up(ctx context.Context, files []string, envFile string, progress chan<- UpProgressMsg) error {
+func (c *CLICompose) Up(ctx context.Context, files []string, envFile string, services []string, progress chan<- UpProgressMsg) error {
 	args := baseArgs(files, envFile, "up", "--detach")
+	args = append(args, services...)
 	var stderrBuf []string
 	err := c.streamer.Stream(ctx,
 		func(line string) {

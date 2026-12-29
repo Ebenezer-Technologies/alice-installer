@@ -18,7 +18,7 @@ func TestCLICompose_Pull_InvokesDockerComposeNotDocker(t *testing.T) {
 	c := compose.NewCLICompose(nil, streamer)
 
 	ch := make(chan compose.PullProgressMsg, 1)
-	_ = c.Pull(context.Background(), []string{"docker-compose.yml"}, ".env", ch)
+	_ = c.Pull(context.Background(), []string{"docker-compose.yml"}, ".env", nil, ch)
 
 	if streamer.LastName != "docker" {
 		t.Fatalf("LastName = %q, want %q", streamer.LastName, "docker")
@@ -42,11 +42,27 @@ func TestCLICompose_Up_InvokesDockerCompose(t *testing.T) {
 	c := compose.NewCLICompose(nil, streamer)
 
 	ch := make(chan compose.UpProgressMsg, 1)
-	_ = c.Up(context.Background(), []string{"docker-compose.yml"}, ".env", ch)
+	_ = c.Up(context.Background(), []string{"docker-compose.yml"}, ".env", nil, ch)
 
 	if len(streamer.LastArgs) == 0 || streamer.LastArgs[0] != "compose" {
 		t.Fatalf("Up first arg = %q, want %q. Full args: %v",
 			firstOr(streamer.LastArgs, "<empty>"), "compose", streamer.LastArgs)
+	}
+}
+
+func TestCLICompose_PullAndUpAppendSelectedServices(t *testing.T) {
+	streamer := &platform.FakeStreamingCommandRunner{}
+	c := compose.NewCLICompose(nil, streamer)
+	services := []string{"backend", "web"}
+
+	_ = c.Pull(context.Background(), []string{"docker-compose.yml"}, ".env", services, make(chan compose.PullProgressMsg, 1))
+	if got := strings.Join(streamer.LastArgs, " "); !strings.HasSuffix(got, "pull backend web") {
+		t.Fatalf("pull args = %q, want selected services appended", got)
+	}
+
+	_ = c.Up(context.Background(), []string{"docker-compose.yml"}, ".env", services, make(chan compose.UpProgressMsg, 1))
+	if got := strings.Join(streamer.LastArgs, " "); !strings.HasSuffix(got, "up --detach backend web") {
+		t.Fatalf("up args = %q, want same selected services appended", got)
 	}
 }
 

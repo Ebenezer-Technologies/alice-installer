@@ -72,8 +72,9 @@ type PortConflict struct {
 // Conflicts lists every port that is unavailable.
 // FreePlan maps env-var names to currently-available ports (conflicts excluded).
 type PortScanResultMsg struct {
-	Conflicts []PortConflict
-	FreePlan  map[string]int // "POSTGRES_PORT" → 5432
+	Conflicts        []PortConflict
+	FreePlan         map[string]int // "POSTGRES_PORT" → 5432
+	ExcludedServices []string
 }
 
 // PortResolvedMsg is emitted when the user picks an alternate port for one conflict.
@@ -85,7 +86,8 @@ type PortResolvedMsg struct {
 // PortsConfirmedMsg is emitted when all port conflicts are resolved.
 // FinalPorts is the complete env-var → port mapping to write into .env.
 type PortsConfirmedMsg struct {
-	FinalPorts map[string]int
+	FinalPorts       map[string]int
+	ExcludedServices []string
 }
 
 // ---------------------------------------------------------------------------

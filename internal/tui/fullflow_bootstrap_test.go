@@ -114,9 +114,7 @@ func TestFullFlowBootstrapHappyPath(t *testing.T) {
 		UpProgressMsgs: []compose.UpProgressMsg{
 			{Service: "backend", Status: "Started"},
 		},
-		Healths: []compose.ServiceHealth{
-			{Service: "backend", Status: "healthy", State: "running"},
-		},
+		Healths: allServicesHealthy(),
 	}
 
 	// ConfigDir fails on first check, passes on second (simulating bootstrap fix).

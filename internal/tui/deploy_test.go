@@ -17,6 +17,7 @@ func buildDeployModel(runner *compose.FakeComposeRunner) DeployModel {
 		runner,
 		[]string{"docker-compose.yml"},
 		"/tmp/.env",
+		nil,
 	)
 }
 
