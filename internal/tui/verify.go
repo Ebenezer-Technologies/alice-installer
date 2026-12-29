@@ -22,17 +22,18 @@ import (
 //   - If elapsed >= timeout → InstallFailureMsg{Stage: "verify"}.
 //   - 'r' key → immediate tick for manual refresh.
 type VerifyModel struct {
-	theme    theme.Theme
-	compose  compose.ComposeRunner
-	files    []string
-	envFile  string
-	spinner  spinner.Model
-	services []compose.ServiceHealth
-	elapsed  time.Duration
-	timeout  time.Duration
-	tickInterval time.Duration
-	err      error
-	done     bool
+	theme            theme.Theme
+	compose          compose.ComposeRunner
+	files            []string
+	envFile          string
+	selectedServices map[string]struct{}
+	spinner          spinner.Model
+	services         []compose.ServiceHealth
+	elapsed          time.Duration
+	timeout          time.Duration
+	tickInterval     time.Duration
+	err              error
+	done             bool
 	// stability keeps a service caught between two restarts from counting.
 	stability compose.Stability
 }
@@ -43,18 +44,24 @@ func NewVerifyModel(
 	runner compose.ComposeRunner,
 	files []string,
 	envFile string,
+	services []string,
 ) VerifyModel {
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
 	sp.Style = lipgloss.NewStyle().Foreground(lipgloss.Color(string(theme.ColorPrimary)))
+	selected := make(map[string]struct{}, len(services))
+	for _, service := range services {
+		selected[service] = struct{}{}
+	}
 	return VerifyModel{
-		theme:        th,
-		compose:      runner,
-		files:        files,
-		envFile:      envFile,
-		spinner:      sp,
-		timeout:      3 * time.Minute,
-		tickInterval: 3 * time.Second,
+		theme:            th,
+		compose:          runner,
+		files:            files,
+		envFile:          envFile,
+		selectedServices: selected,
+		spinner:          sp,
+		timeout:          3 * time.Minute,
+		tickInterval:     3 * time.Second,
 	}
 }
 
@@ -72,17 +79,32 @@ func (v VerifyModel) poll() tea.Msg {
 	if err != nil {
 		return InstallFailureMsg{Err: err, Stage: "verify"}
 	}
+	selected := make([]compose.ServiceHealth, 0, len(services))
+	seen := make(map[string]struct{}, len(v.selectedServices))
 	allReady := true
-	for _, s := range services {
-		if !compose.IsReady(s) {
-			allReady = false
-			break
+	for _, service := range services {
+		if _, ok := v.selectedServices[service.Service]; ok {
+			if _, duplicate := seen[service.Service]; duplicate {
+				allReady = false
+			}
+			seen[service.Service] = struct{}{}
+			selected = append(selected, service)
+			if !compose.IsReady(service) {
+				allReady = false
+			}
 		}
 	}
-	if allReady && len(services) > 0 {
-		return InstallSuccessMsg{Services: services}
+	// Listed as not ready, a missing service restarts the stability window and is named on timeout.
+	for _, name := range compose.AllServices() {
+		_, wanted := v.selectedServices[name]
+		if _, ok := seen[name]; wanted && !ok {
+			selected = append(selected, compose.ServiceHealth{Service: name, Container: "alice_" + name, State: "not listed"})
+		}
 	}
-	return HealthReportMsg{Services: services, Done: false}
+	if allReady && len(seen) == len(v.selectedServices) && len(selected) > 0 {
+		return InstallSuccessMsg{Services: selected}
+	}
+	return HealthReportMsg{Services: selected, Done: false}
 }
 
 // Update implements tea.Model.

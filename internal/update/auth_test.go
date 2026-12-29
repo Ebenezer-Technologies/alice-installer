@@ -28,14 +28,14 @@ func (w *authWatcher) look() {
 	w.seen = append(w.seen, backend == nil && socket == nil)
 }
 
-func (w *authWatcher) Pull(ctx context.Context, files []string, env string, ch chan<- compose.PullProgressMsg) error {
+func (w *authWatcher) Pull(ctx context.Context, files []string, env string, services []string, ch chan<- compose.PullProgressMsg) error {
 	w.look()
-	return w.FakeComposeRunner.Pull(ctx, files, env, ch)
+	return w.FakeComposeRunner.Pull(ctx, files, env, services, ch)
 }
 
-func (w *authWatcher) Up(ctx context.Context, files []string, env string, ch chan<- compose.UpProgressMsg) error {
+func (w *authWatcher) Up(ctx context.Context, files []string, env string, services []string, ch chan<- compose.UpProgressMsg) error {
 	w.look()
-	return w.FakeComposeRunner.Up(ctx, files, env, ch)
+	return w.FakeComposeRunner.Up(ctx, files, env, services, ch)
 }
 
 func TestRun_OldInstallationGetsAuthValuesBeforeUp(t *testing.T) {

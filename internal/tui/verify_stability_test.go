@@ -20,7 +20,7 @@ func (c *crashLooping) HealthStatus(context.Context, []string, string) ([]compos
 }
 
 func TestVerifyModelRestartLoopEndsInFailure(t *testing.T) {
-	m := buildVerifyModel(&compose.FakeComposeRunner{}, time.Minute)
+	m := buildVerifyModel(&compose.FakeComposeRunner{Healths: []compose.ServiceHealth{{Service: "backend"}}}, time.Minute)
 	m.compose = &crashLooping{}
 	for range 100 {
 		updated, cmd := m.Update(HealthTickMsg{})

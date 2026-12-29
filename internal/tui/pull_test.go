@@ -18,6 +18,7 @@ func buildPullModel(runner *compose.FakeComposeRunner) PullModel {
 		runner,
 		[]string{"docker-compose.yml"},
 		"/tmp/.env",
+		nil,
 	)
 }
 

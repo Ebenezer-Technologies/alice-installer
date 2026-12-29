@@ -63,7 +63,7 @@ func runPull(ctx context.Context, deps Dependencies, files []string, envFile str
 	done := make(chan error, 1)
 
 	go func() {
-		done <- deps.Compose.Pull(ctx, files, envFile, progress)
+		done <- deps.Compose.Pull(ctx, files, envFile, nil, progress)
 		close(progress)
 	}()
 
@@ -84,7 +84,7 @@ func runDeploy(ctx context.Context, deps Dependencies, files []string, envFile s
 	done := make(chan error, 1)
 
 	go func() {
-		done <- deps.Compose.Up(ctx, files, envFile, progress)
+		done <- deps.Compose.Up(ctx, files, envFile, nil, progress)
 		close(progress)
 	}()
 

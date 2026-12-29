@@ -25,13 +25,15 @@ import (
 //   - After all conflicts resolved → emits PortsConfirmedMsg.
 //   - Ctrl+R → rescan all ports.
 type PortScanModel struct {
-	theme     theme.Theme
-	scanner   ports.PortScanner
-	required  map[string]int // env key → default port (TCP)
-	udp       map[string]int // env key → default port (UDP)
-	exemptTCP map[int]struct{}
-	exemptUDP map[int]struct{}
-	result    *PortScanResultMsg
+	theme            theme.Theme
+	scanner          ports.PortScanner
+	required         map[string]int // env key → default port (TCP)
+	udp              map[string]int // env key → default port (UDP)
+	exemptTCP        map[int]struct{}
+	exemptUDP        map[int]struct{}
+	legacyPorts      map[int]string
+	result           *PortScanResultMsg
+	excludedServices []string
 
 	// resolution state
 	resolving   bool
@@ -46,6 +48,11 @@ type PortScanModel struct {
 func (p *PortScanModel) setExemptPorts(tcp, udp map[int]struct{}) {
 	p.exemptTCP = tcp
 	p.exemptUDP = udp
+	p.legacyPorts = map[int]string{6379: "redis", 8554: "rtsp", 1935: "rtsp", 8888: "rtsp", 8889: "rtsp", 8890: "rtsp", 8189: "rtsp"}
+}
+
+func (p *PortScanModel) setLegacyPorts(legacyPorts map[int]string) {
+	p.legacyPorts = legacyPorts
 }
 
 // NewPortScanModel constructs a PortScanModel.
@@ -86,6 +93,7 @@ func (p PortScanModel) scanAll() PortScanResultMsg {
 	ctx := context.Background()
 	var conflicts []PortConflict
 	freePlan := make(map[string]int)
+	excluded := make(map[string]struct{})
 
 	// Sort keys for deterministic order.
 	keys := make([]string, 0, len(p.required))
@@ -97,8 +105,16 @@ func (p PortScanModel) scanAll() PortScanResultMsg {
 	for _, k := range keys {
 		port := p.required[k]
 		_, exempt := p.exemptTCP[port]
-		if exempt || p.scanner.IsAvailable(ctx, port) {
+		available := p.scanner.IsAvailable(ctx, port)
+		service := migrationServiceForPortKey(k)
+		legacyOwned := p.legacyPorts[port] == service
+		if available || exempt && (service == "" || legacyOwned) {
 			freePlan[k] = port
+			if exempt && !available {
+				if service != "" {
+					excluded[service] = struct{}{}
+				}
+			}
 		} else {
 			conflicts = append(conflicts, PortConflict{Key: k, Requested: port, Reason: "occupied"})
 		}
@@ -114,14 +130,28 @@ func (p PortScanModel) scanAll() PortScanResultMsg {
 	for _, k := range udpKeys {
 		port := p.udp[k]
 		_, exempt := p.exemptUDP[port]
-		if exempt || p.scanner.IsUDPAvailable(ctx, port) {
+		available := p.scanner.IsUDPAvailable(ctx, port)
+		service := migrationServiceForPortKey(k)
+		legacyOwned := p.legacyPorts[port] == service
+		if available || exempt && (service == "" || legacyOwned) {
 			freePlan[k] = port
+			if exempt && !available {
+				if service != "" {
+					excluded[service] = struct{}{}
+				}
+			}
 		} else {
 			conflicts = append(conflicts, PortConflict{Key: k, Requested: port, Reason: "occupied"})
 		}
 	}
 
-	return PortScanResultMsg{Conflicts: conflicts, FreePlan: freePlan}
+	excludedServices := make([]string, 0, len(excluded))
+	for _, service := range []string{"rtsp", "redis"} {
+		if _, ok := excluded[service]; ok {
+			excludedServices = append(excludedServices, service)
+		}
+	}
+	return PortScanResultMsg{Conflicts: conflicts, FreePlan: freePlan, ExcludedServices: excludedServices}
 }
 
 // Update implements tea.Model.
@@ -131,6 +161,7 @@ func (p PortScanModel) Update(msg tea.Msg) (PortScanModel, tea.Cmd) {
 	switch m := msg.(type) {
 	case PortScanResultMsg:
 		p.result = &m
+		p.excludedServices = append([]string(nil), m.ExcludedServices...)
 		p.freePlan = m.FreePlan
 		if p.freePlan == nil {
 			p.freePlan = make(map[string]int)
@@ -139,7 +170,8 @@ func (p PortScanModel) Update(msg tea.Msg) (PortScanModel, tea.Cmd) {
 		if len(m.Conflicts) == 0 {
 			// No conflicts — confirm immediately.
 			finalPorts := copyMap(p.freePlan)
-			return p, func() tea.Msg { return PortsConfirmedMsg{FinalPorts: finalPorts} }
+			excluded := append([]string(nil), p.excludedServices...)
+			return p, func() tea.Msg { return PortsConfirmedMsg{FinalPorts: finalPorts, ExcludedServices: excluded} }
 		}
 
 		// Enter resolving mode.
@@ -204,7 +236,8 @@ func (p PortScanModel) handleAlternatePort() (PortScanModel, tea.Cmd) {
 		// All resolved.
 		p.resolving = false
 		finalPorts := copyMap(p.freePlan)
-		return p, func() tea.Msg { return PortsConfirmedMsg{FinalPorts: finalPorts} }
+		excluded := append([]string(nil), p.excludedServices...)
+		return p, func() tea.Msg { return PortsConfirmedMsg{FinalPorts: finalPorts, ExcludedServices: excluded} }
 	}
 
 	// Advance to next conflict.
@@ -262,4 +295,15 @@ func copyMap(m map[string]int) map[string]int {
 		out[k] = v
 	}
 	return out
+}
+
+func migrationServiceForPortKey(key string) string {
+	switch key {
+	case "REDIS_PORT":
+		return "redis"
+	case ports.RTSPPortKey, ports.RTMPPortKey, ports.HLSPortKey, ports.WebRTCSignalKey, ports.SRTPortKey, ports.WebRTCICEPortKey:
+		return "rtsp"
+	default:
+		return ""
+	}
 }

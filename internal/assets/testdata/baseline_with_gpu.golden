@@ -117,6 +117,7 @@ services:
     image: timescale/timescaledb:latest-pg15
     network_mode: host
     restart: always
+    shm_size: "3221225472"
     volumes:
       - type: volume
         source: postgresql_master_data1

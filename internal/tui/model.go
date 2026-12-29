@@ -177,6 +177,7 @@ type Model struct {
 	confirmedPorts   map[string]int
 	envPath          string   // absolute path to the written .env
 	composeFiles     []string // computed once at env-write → pull transition
+	composeServices  []string
 	gpuDetected      bool
 	migrationPending bool
 	migrationEnv     migration.EnvironmentName
@@ -220,6 +221,7 @@ func NewModel(deps Dependencies) Model {
 		deps:                  deps,
 		state:                 StateSplash,
 		gpuDetected:           false,
+		composeServices:       compose.AllServices(),
 		attemptedActions:      map[string]bool{},
 		splash:                NewSplashModel(deps.Theme, deps.Version),
 		preflight:             NewPreflightModel(deps.Theme, deps.PreflightCoordinator),
@@ -257,13 +259,16 @@ func safeErrorClass(err error) string {
 
 func (m *Model) applyMigrationPortPolicy() {
 	var exemptTCP, exemptUDP map[int]struct{}
+	var legacyPorts map[int]string
 	if m.hasLiveMigrationLease() {
 		exemptTCP, exemptUDP = ports.MigrationPortExemptions()
+		legacyPorts, _ = m.deps.Compose.LegacyServicePorts(context.Background())
 	}
 	m.deps.PreflightCoordinator.ExemptTCPPorts = exemptTCP
 	m.deps.PreflightCoordinator.ExemptUDPPorts = exemptUDP
 	m.preflight.coord = m.deps.PreflightCoordinator
 	m.portscan.setExemptPorts(exemptTCP, exemptUDP)
+	m.portscan.setLegacyPorts(legacyPorts)
 }
 
 // Init implements tea.Model.
@@ -837,6 +842,7 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 
 	case PortsConfirmedMsg:
 		m.confirmedPorts = msg.FinalPorts
+		m.composeServices = selectedComposeServices(msg.ExcludedServices)
 		m.state = StateEnvWrite
 		// Build the envgen.Input from accumulated state.
 		envInput := envgen.Input{
@@ -882,7 +888,7 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			return m, m.asteriskSetup.Init()
 		}
 		m.state = StatePull
-		m.pull = NewPullModel(m.deps.Theme, m.deps.Compose, m.composeFiles, m.envPath)
+		m.pull = NewPullModel(m.deps.Theme, m.deps.Compose, m.composeFiles, m.envPath, m.composeServices)
 		return m, m.pull.Init()
 
 	case AsteriskSetupCompleteMsg:
@@ -892,12 +898,12 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 
 	case PullStartedMsg:
 		m.state = StatePull
-		m.pull = NewPullModel(m.deps.Theme, m.deps.Compose, m.composeFiles, m.envPath)
+		m.pull = NewPullModel(m.deps.Theme, m.deps.Compose, m.composeFiles, m.envPath, m.composeServices)
 		return m, m.pull.Init()
 
 	case DeployStartedMsg:
 		m.state = StateDeploy
-		m.deploy = NewDeployModel(m.deps.Theme, m.deps.Compose, m.composeFiles, m.envPath)
+		m.deploy = NewDeployModel(m.deps.Theme, m.deps.Compose, m.composeFiles, m.envPath, m.composeServices)
 		return m, m.deploy.Init()
 
 	case DeployCompleteMsg:
@@ -924,7 +930,7 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		// Transition to verify only if we're still in deploy state (first tick).
 		if m.state == StateDeploy {
 			m.state = StateVerify
-			m.verify = NewVerifyModel(m.deps.Theme, m.deps.Compose, m.composeFiles, m.envPath)
+			m.verify = NewVerifyModel(m.deps.Theme, m.deps.Compose, m.composeFiles, m.envPath, m.composeServices)
 			return m, m.verify.Init()
 		}
 
@@ -1110,6 +1116,21 @@ func asteriskAvailable(deps Dependencies) bool {
 		return deps.AsteriskAvailable()
 	}
 	return deps.OS == nil || deps.OS.IsLinux()
+}
+
+func selectedComposeServices(excluded []string) []string {
+	blocked := make(map[string]struct{}, len(excluded))
+	for _, service := range excluded {
+		blocked[service] = struct{}{}
+	}
+	services := compose.AllServices()
+	selected := make([]string, 0, len(services))
+	for _, service := range services {
+		if _, skip := blocked[service]; !skip {
+			selected = append(selected, service)
+		}
+	}
+	return selected
 }
 
 // View implements tea.Model.

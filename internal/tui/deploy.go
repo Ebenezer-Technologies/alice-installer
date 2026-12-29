@@ -20,15 +20,16 @@ import (
 // can reschedule a read after every progress msg, keeping the stream flowing
 // until Up() closes the channel.
 type DeployModel struct {
-	theme      theme.Theme
-	compose    compose.ComposeRunner
-	files      []string
-	envFile    string
-	spinner    spinner.Model
-	services   map[string]string // service → last status
-	err        error
-	done       bool
-	progressCh chan compose.UpProgressMsg
+	theme            theme.Theme
+	compose          compose.ComposeRunner
+	files            []string
+	envFile          string
+	selectedServices []string
+	spinner          spinner.Model
+	services         map[string]string // service → last status
+	err              error
+	done             bool
+	progressCh       chan compose.UpProgressMsg
 }
 
 // NewDeployModel constructs a DeployModel.
@@ -37,18 +38,20 @@ func NewDeployModel(
 	runner compose.ComposeRunner,
 	files []string,
 	envFile string,
+	services []string,
 ) DeployModel {
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
 	sp.Style = lipgloss.NewStyle().Foreground(lipgloss.Color(string(theme.ColorPrimary)))
 	return DeployModel{
-		theme:      th,
-		compose:    runner,
-		files:      files,
-		envFile:    envFile,
-		spinner:    sp,
-		services:   make(map[string]string),
-		progressCh: make(chan compose.UpProgressMsg, 64),
+		theme:            th,
+		compose:          runner,
+		files:            files,
+		envFile:          envFile,
+		selectedServices: append([]string(nil), services...),
+		spinner:          sp,
+		services:         make(map[string]string),
+		progressCh:       make(chan compose.UpProgressMsg, 64),
 	}
 }
 
@@ -57,7 +60,7 @@ func NewDeployModel(
 func (d DeployModel) Init() tea.Cmd {
 	ch := d.progressCh
 	runCmd := func() tea.Msg {
-		err := d.compose.Up(context.Background(), d.files, d.envFile, ch)
+		err := d.compose.Up(context.Background(), d.files, d.envFile, d.selectedServices, ch)
 		close(ch)
 		if err != nil {
 			return InstallFailureMsg{Err: err, Stage: "deploy"}
@@ -70,7 +73,7 @@ func (d DeployModel) Init() tea.Cmd {
 // runDeploy is a test helper that executes Up synchronously using a fresh channel.
 func (d DeployModel) runDeploy() tea.Msg {
 	ch := make(chan compose.UpProgressMsg, 64)
-	err := d.compose.Up(context.Background(), d.files, d.envFile, ch)
+	err := d.compose.Up(context.Background(), d.files, d.envFile, d.selectedServices, ch)
 	close(ch)
 	if err != nil {
 		return InstallFailureMsg{Err: err, Stage: "deploy"}

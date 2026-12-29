@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/jcaltamar/alice-installer/internal/compose"
 	"github.com/jcaltamar/alice-installer/internal/installation"
 	"github.com/jcaltamar/alice-installer/internal/migration"
 	"github.com/jcaltamar/alice-installer/internal/ports"
@@ -129,6 +130,7 @@ func TestMigrationQuiescenceAcquiresLeaseBeforePreflight(t *testing.T) {
 
 func TestMigrationPortExemptionsClearWithLease(t *testing.T) {
 	deps := buildTestDeps()
+	deps.Compose = &compose.FakeComposeRunner{LegacyPorts: map[int]string{6379: compose.RedisService, 8554: compose.RTSPService, 8189: compose.RTSPService}}
 	deps.MigrationHandoff = &fakeMigrationHandoff{}
 	deps.RequiredTCPPorts = map[string]int{"REDIS_PORT": 6379, ports.RTSPPortKey: 8554, ports.MilvusPortKey: 19530, ports.MilvusWebPortKey: 9091, ports.MinioAPIPortKey: 9000, ports.MinioConsoleKey: 9001}
 	deps.RequiredUDPPorts = map[string]int{ports.WebRTCICEPortKey: 8189}

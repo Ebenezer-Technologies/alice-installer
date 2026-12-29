@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -12,11 +13,16 @@ import (
 
 // buildVerifyModel returns a VerifyModel with FakeComposeRunner.
 func buildVerifyModel(runner *compose.FakeComposeRunner, timeout time.Duration) VerifyModel {
+	services := make([]string, 0, len(runner.Healths))
+	for _, health := range runner.Healths {
+		services = append(services, health.Service)
+	}
 	m := NewVerifyModel(
 		theme.Default(),
 		runner,
 		[]string{"docker-compose.yml"},
 		"/tmp/.env",
+		services,
 	)
 	m.timeout = timeout
 	return m
@@ -29,6 +35,15 @@ func tickWindow(m VerifyModel) (VerifyModel, tea.Cmd) {
 		m, cmd = m.Update(HealthTickMsg{})
 	}
 	return m, cmd
+}
+
+func TestVerifyModelMissingSelectedServiceDoesNotSucceed(t *testing.T) {
+	runner := &compose.FakeComposeRunner{Healths: []compose.ServiceHealth{{Service: compose.BackendService, Status: "healthy", State: "running"}}}
+	m := NewVerifyModel(theme.Default(), runner, []string{"docker-compose.yml"}, "/tmp/.env", []string{compose.BackendService, compose.WebService})
+
+	if _, ok := m.poll().(InstallSuccessMsg); ok {
+		t.Fatal("healthy subset must not succeed while selected web service is absent")
+	}
 }
 
 // TestVerifyModelInitReturnsCmd verifies Init() returns a Cmd.
@@ -187,5 +202,77 @@ func TestVerifyModel_IsReadyRule(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func tick(m VerifyModel, n int) (VerifyModel, tea.Cmd) {
+	var cmd tea.Cmd
+	for range n {
+		m, cmd = m.Update(HealthTickMsg{})
+	}
+	return m, cmd
+}
+
+// Excluded legacy services must neither fail nor complete the stability window.
+func TestVerifyModelStabilityWindowIgnoresExcludedServices(t *testing.T) {
+	ready := func(name string) compose.ServiceHealth {
+		return compose.ServiceHealth{Service: name, Status: "healthy", State: "running"}
+	}
+	runner := &compose.FakeComposeRunner{Healths: []compose.ServiceHealth{
+		{Service: compose.RedisService, State: "exited"},
+		{Service: compose.RTSPService, State: "restarting"},
+		ready(compose.BackendService),
+		ready(compose.WebService),
+	}}
+	m := NewVerifyModel(theme.Default(), runner, nil, "", []string{compose.BackendService, compose.WebService})
+
+	m, _ = tick(m, compose.StablePolls-1)
+	if m.done {
+		t.Fatal("done before a whole window")
+	}
+	m, cmd := tick(m, 1)
+	if !m.done || cmd == nil {
+		t.Fatal("selected services stable for a whole window: want done")
+	}
+	msg, ok := cmd().(InstallSuccessMsg)
+	if !ok || len(msg.Services) != 2 || msg.Services[0].Service != compose.BackendService || msg.Services[1].Service != compose.WebService {
+		t.Fatalf("success message = %#v, want backend and web only", msg)
+	}
+}
+
+func TestVerifyModelHealthyExcludedServiceDoesNotCompleteTheCheck(t *testing.T) {
+	runner := &compose.FakeComposeRunner{Healths: []compose.ServiceHealth{
+		{Service: compose.RedisService, Status: "healthy", State: "running"},
+	}}
+	m := NewVerifyModel(theme.Default(), runner, nil, "", []string{compose.BackendService})
+
+	m, _ = tick(m, 2*compose.StablePolls)
+	if m.done {
+		t.Fatal("an excluded service completed the check")
+	}
+	m.elapsed = m.timeout
+	_, cmd := tick(m, 1)
+	if fail, ok := cmd().(InstallFailureMsg); !ok || !strings.Contains(fail.Err.Error(), "backend is not listed") {
+		t.Fatalf("timeout message = %#v, want it to name the missing backend", fail)
+	}
+}
+
+func TestVerifyModelMissingSelectedServiceRestartsTheWindow(t *testing.T) {
+	backend := compose.ServiceHealth{Service: compose.BackendService, Status: "healthy", State: "running"}
+	web := compose.ServiceHealth{Service: compose.WebService, Status: "healthy", State: "running"}
+	runner := &compose.FakeComposeRunner{Healths: []compose.ServiceHealth{backend}}
+	m := NewVerifyModel(theme.Default(), runner, nil, "", []string{compose.BackendService, compose.WebService})
+
+	m, _ = tick(m, 2*compose.StablePolls)
+	if m.done {
+		t.Fatal("done with a selected service missing")
+	}
+	runner.Healths = []compose.ServiceHealth{backend, web}
+	m, _ = tick(m, compose.StablePolls-1)
+	if m.done {
+		t.Fatal("polls with web missing counted towards the window")
+	}
+	if m, _ = tick(m, 1); !m.done {
+		t.Fatal("a whole window with both services: want done")
 	}
 }
