@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/jcaltamar/alice-installer/internal/compose"
 	"github.com/jcaltamar/alice-installer/internal/workspace"
 )
 
@@ -98,7 +99,7 @@ func (c RestoreCoordinator) recoverBeforeCutover(ctx context.Context, request Re
 	if stopped {
 		recoveryCtx, cancel := c.recoveryContext()
 		defer cancel()
-		if c.Services.StartService(recoveryCtx, request.ComposeFiles, request.EnvFile, restoreBackendService) != nil || c.Health.WaitHealthy(recoveryCtx, request.ComposeFiles, request.EnvFile) != nil {
+		if c.startAndWait(recoveryCtx, request) != nil {
 			return beforeCutover(result, stage, ctx, "restore-backend-recovery")
 		}
 	}
@@ -138,13 +139,33 @@ func (c RestoreCoordinator) rollback(_ context.Context, request RestoreRequest, 
 		result.Rollback, result.Code = rollbackStatus(rollbackCtx), "restore-rollback-failed"
 		return result
 	}
-	if c.Services.StartService(rollbackCtx, request.ComposeFiles, request.EnvFile, restoreBackendService) != nil || c.Health.WaitHealthy(rollbackCtx, request.ComposeFiles, request.EnvFile) != nil {
-		_ = c.Services.StopService(rollbackCtx, request.ComposeFiles, request.EnvFile, restoreBackendService)
-		result.Rollback, result.Code = rollbackStatus(rollbackCtx), "restore-rollback-recovery"
+	if c.startAndWait(rollbackCtx, request) != nil {
+		// The health wait can outlast rollbackCtx.
+		stopCtx, stopCancel := c.recoveryContext()
+		defer stopCancel()
+		_ = c.Services.StopService(stopCtx, request.ComposeFiles, request.EnvFile, restoreBackendService)
+		result.Rollback, result.Code = rollbackStatus(stopCtx), "restore-rollback-recovery"
 		return result
 	}
 	result.Rollback, result.BackendHealthy = RollbackSucceeded, true
 	return result
+}
+
+// startAndWait starts the backend and waits for it, with a deadline of its own:
+// a health wait does not fit in the time of a rollback step.
+func (c RestoreCoordinator) startAndWait(ctx context.Context, request RestoreRequest) error {
+	if err := c.Services.StartService(ctx, request.ComposeFiles, request.EnvFile, restoreBackendService); err != nil {
+		return err
+	}
+	var healthCtx context.Context
+	var cancel context.CancelFunc
+	if c.RollbackContext != nil {
+		healthCtx, cancel = c.RollbackContext()
+	} else {
+		healthCtx, cancel = context.WithTimeout(context.Background(), compose.DefaultVerifyTimeout+time.Minute)
+	}
+	defer cancel()
+	return c.Health.WaitHealthy(healthCtx, request.ComposeFiles, request.EnvFile)
 }
 
 func (c RestoreCoordinator) recoveryContext() (context.Context, context.CancelFunc) {

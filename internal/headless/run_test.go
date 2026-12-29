@@ -162,7 +162,7 @@ func happyDeps(t *testing.T) (headless.Dependencies, headless.Config) {
 			{Service: "web", Status: "healthy", State: "running"},
 		},
 	}
-	cfg := headless.Config{WorkspaceName: "testws", AcceptAllBootstrap: true, Deploy: true}
+	cfg := headless.Config{WorkspaceName: "testws", AcceptAllBootstrap: true, Deploy: true, VerifyPollInterval: time.Millisecond}
 	deps := headless.Dependencies{
 		PreflightCoordinator: happyCoord("/opt/media", "/opt/config", dir),
 		Ports:                &ports.FakePortScanner{},
@@ -293,7 +293,7 @@ func TestHeadlessRun_BootstrapFixesDockerMissing(t *testing.T) {
 		CmdExecutor:      tracking,
 	}
 
-	cfg := headless.Config{WorkspaceName: "testws", AcceptAllBootstrap: true, Deploy: true}
+	cfg := headless.Config{WorkspaceName: "testws", AcceptAllBootstrap: true, Deploy: true, VerifyPollInterval: time.Millisecond}
 
 	var buf bytes.Buffer
 	err := headless.Run(context.Background(), cfg, deps, &buf)
@@ -374,7 +374,7 @@ func TestHeadlessRun_BootstrapStillFailsAfterActions(t *testing.T) {
 		CmdExecutor:          fakeExec,
 	}
 
-	cfg := headless.Config{WorkspaceName: "testws", AcceptAllBootstrap: true, Deploy: true}
+	cfg := headless.Config{WorkspaceName: "testws", AcceptAllBootstrap: true, Deploy: true, VerifyPollInterval: time.Millisecond}
 
 	var buf bytes.Buffer
 	err := headless.Run(context.Background(), cfg, deps, &buf)
@@ -450,7 +450,7 @@ func TestHeadlessRun_DockerGroupIsNotRequired(t *testing.T) {
 		CmdExecutor:          fakeExec,
 	}
 
-	cfg := headless.Config{WorkspaceName: "testws", AcceptAllBootstrap: true, Deploy: true}
+	cfg := headless.Config{WorkspaceName: "testws", AcceptAllBootstrap: true, Deploy: true, VerifyPollInterval: time.Millisecond}
 
 	var buf bytes.Buffer
 	err := headless.Run(context.Background(), cfg, deps, &buf)
@@ -491,7 +491,7 @@ func TestHeadlessRun_PullFailureIncludesStderr(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	err := headless.Run(context.Background(), headless.Config{WorkspaceName: "testws", AcceptAllBootstrap: true, Deploy: true}, deps, &buf)
+	err := headless.Run(context.Background(), headless.Config{WorkspaceName: "testws", AcceptAllBootstrap: true, Deploy: true, VerifyPollInterval: time.Millisecond}, deps, &buf)
 
 	if err == nil {
 		t.Fatal("expected pull error but got nil")
@@ -533,7 +533,7 @@ func TestHeadlessRun_NoInteractiveDependency(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	err := headless.Run(context.Background(), headless.Config{WorkspaceName: "testws", AcceptAllBootstrap: true, Deploy: true}, deps, &buf)
+	err := headless.Run(context.Background(), headless.Config{WorkspaceName: "testws", AcceptAllBootstrap: true, Deploy: true, VerifyPollInterval: time.Millisecond}, deps, &buf)
 	if err != nil {
 		t.Fatalf("unexpected error: %v\nlog:\n%s", err, buf.String())
 	}
@@ -563,7 +563,7 @@ func TestHeadlessRun_PortConflictReturnsError(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	err := headless.Run(context.Background(), headless.Config{WorkspaceName: "testws", AcceptAllBootstrap: true, Deploy: true}, deps, &buf)
+	err := headless.Run(context.Background(), headless.Config{WorkspaceName: "testws", AcceptAllBootstrap: true, Deploy: true, VerifyPollInterval: time.Millisecond}, deps, &buf)
 
 	if err == nil {
 		t.Fatal("expected port conflict error but got nil")

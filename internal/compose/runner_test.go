@@ -287,11 +287,7 @@ func TestCLICompose_HealthStatus_ParsesJSONLines(t *testing.T) {
 	psOutput := `{"Service":"backend","Name":"alice_backend","Health":"healthy"}
 {"Service":"websocket","Health":"starting"}
 `
-	runner := &platform.FakeCommandRunner{
-		Outputs: map[string]platform.FakeCmdOutput{
-			"docker": {Stdout: []byte(psOutput)},
-		},
-	}
+	runner := &psAndInspect{ps: psOutput, services: "backend\nwebsocket\n"}
 	c := compose.NewCLICompose(runner, nil)
 
 	statuses, err := c.HealthStatus(context.Background(), []string{"docker-compose.yml"}, ".env")
@@ -334,11 +330,7 @@ func TestCLICompose_HealthStatus_ParsesStateField(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			runner := &platform.FakeCommandRunner{
-				Outputs: map[string]platform.FakeCmdOutput{
-					"docker": {Stdout: []byte(tt.psOutput)},
-				},
-			}
+			runner := &psAndInspect{ps: tt.psOutput, services: "backend\n"}
 			c := compose.NewCLICompose(runner, nil)
 			statuses, err := c.HealthStatus(context.Background(), []string{"docker-compose.yml"}, ".env")
 			if err != nil {

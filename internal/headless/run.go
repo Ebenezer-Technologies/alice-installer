@@ -21,6 +21,7 @@ import (
 	"github.com/jcaltamar/alice-installer/internal/platform"
 	"github.com/jcaltamar/alice-installer/internal/ports"
 	"github.com/jcaltamar/alice-installer/internal/preflight"
+	"github.com/jcaltamar/alice-installer/internal/workspace"
 )
 
 // ErrReloginRequired is returned when the docker_group_add bootstrap action
@@ -59,7 +60,7 @@ type Config struct {
 	GPUDetected bool
 
 	// VerifyTimeout overrides the default 60s health-check timeout.
-	// When zero, the production default (60s) is used.
+	// When zero, compose.DefaultVerifyTimeout is used.
 	VerifyTimeout time.Duration
 
 	// VerifyPollInterval overrides the default 3s poll interval.
@@ -224,6 +225,14 @@ func Run(ctx context.Context, cfg Config, deps Dependencies, out io.Writer) erro
 	if err := os.MkdirAll(deps.WorkspaceDir, 0o755); err != nil {
 		return fmt.Errorf("env-write: create workspace dir: %w", err)
 	}
+	// Before the compose file: its presence tells an existing installation apart.
+	authFiles, err := workspace.EnsureAuthFiles(deps.WorkspaceDir, false)
+	if err != nil {
+		return fmt.Errorf("env-write: %w", err)
+	}
+	for _, path := range authFiles {
+		logf(out, "env-write", "wrote %s", path)
+	}
 
 	arch := deps.Arch.Detect()
 	portPlan := make(map[string]int, len(deps.RequiredTCPPorts)+len(deps.RequiredUDPPorts))
@@ -315,53 +324,13 @@ func Run(ctx context.Context, cfg Config, deps Dependencies, out io.Writer) erro
 		// 6. Verify
 		// ------------------------------------------------------------------
 		logf(out, "verify", "waiting for services to become healthy…")
-		healthPollInterval := cfg.VerifyPollInterval
-		if healthPollInterval == 0 {
-			healthPollInterval = 3 * time.Second
+		services, err := compose.WaitStable(ctx, deps.Compose, composeFiles, envPath, cfg.VerifyPollInterval, cfg.VerifyTimeout,
+			func(message string) { logf(out, "verify", "%s", message) })
+		if err != nil {
+			return fmt.Errorf("verify: %w", err)
 		}
-		healthTimeout := cfg.VerifyTimeout
-		if healthTimeout == 0 {
-			healthTimeout = 60 * time.Second
-		}
-		deadline := time.Now().Add(healthTimeout)
-		for time.Now().Before(deadline) {
-			statuses, healthErr := deps.Compose.HealthStatus(ctx, composeFiles, envPath)
-			if healthErr != nil {
-				logf(out, "verify", "health check error: %v — retrying", healthErr)
-				time.Sleep(healthPollInterval)
-				continue
-			}
-
-			allReady := true
-			var unhealthy []string
-			for _, s := range statuses {
-				if !compose.IsReady(s) {
-					allReady = false
-					label := fmt.Sprintf("%s(%s/%s)", s.Service, s.Status, s.State)
-					unhealthy = append(unhealthy, label)
-				}
-			}
-
-			if allReady && len(statuses) > 0 {
-				logf(out, "verify", "all %d services healthy", len(statuses))
-				return nil
-			}
-
-			logf(out, "verify", "not yet healthy: %s — retrying in %s", strings.Join(unhealthy, ", "), healthPollInterval)
-			time.Sleep(healthPollInterval)
-		}
-
-		// Timeout: gather final state for error message.
-		statuses, _ := deps.Compose.HealthStatus(ctx, composeFiles, envPath)
-		var unhealthy []string
-		for _, s := range statuses {
-			if !compose.IsReady(s) {
-				label := fmt.Sprintf("%s(%s/%s)", s.Service, s.Status, s.State)
-				unhealthy = append(unhealthy, label)
-			}
-		}
-		return fmt.Errorf("verify: timed out waiting for healthy services after %s; unhealthy: %s",
-			healthTimeout, strings.Join(unhealthy, ", "))
+		logf(out, "verify", "all %d services healthy", services)
+		return nil
 	}
 
 	logf(out, "done", "env files written; deploy skipped (--deploy=false)")

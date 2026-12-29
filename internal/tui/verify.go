@@ -33,9 +33,11 @@ type VerifyModel struct {
 	tickInterval time.Duration
 	err      error
 	done     bool
+	// stability keeps a service caught between two restarts from counting.
+	stability compose.Stability
 }
 
-// NewVerifyModel constructs a VerifyModel with a 3-minute timeout.
+// NewVerifyModel constructs a VerifyModel with the shared timeout.
 func NewVerifyModel(
 	th theme.Theme,
 	runner compose.ComposeRunner,
@@ -51,7 +53,7 @@ func NewVerifyModel(
 		files:        files,
 		envFile:      envFile,
 		spinner:      sp,
-		timeout:      3 * time.Minute,
+		timeout:      compose.DefaultVerifyTimeout,
 		tickInterval: 3 * time.Second,
 	}
 }
@@ -88,10 +90,11 @@ func (v VerifyModel) Update(msg tea.Msg) (VerifyModel, tea.Cmd) {
 	switch m := msg.(type) {
 	case HealthTickMsg:
 		// Check timeout first.
-		if v.elapsed >= v.timeout {
+		if v.elapsed >= v.timeout && !v.stability.Settling() {
+			failures := v.stability.Failures(v.services)
 			return v, func() tea.Msg {
 				return InstallFailureMsg{
-					Err:   fmt.Errorf("healthcheck timeout after %s", v.timeout),
+					Err:   fmt.Errorf("healthcheck timeout after %s: %s", v.timeout, failures),
 					Stage: "verify",
 				}
 			}
@@ -100,6 +103,16 @@ func (v VerifyModel) Update(msg tea.Msg) (VerifyModel, tea.Cmd) {
 		// Poll health status.
 		pollResult := v.poll()
 		v.elapsed += v.tickInterval
+
+		// One healthy poll is not enough: see compose.Stability.
+		switch r := pollResult.(type) {
+		case InstallSuccessMsg:
+			if !v.stability.Observe(r.Services) {
+				pollResult = HealthReportMsg{Services: r.Services}
+			}
+		case HealthReportMsg:
+			v.stability.Observe(r.Services)
+		}
 
 		switch r := pollResult.(type) {
 		case InstallSuccessMsg:
@@ -122,8 +135,14 @@ func (v VerifyModel) Update(msg tea.Msg) (VerifyModel, tea.Cmd) {
 
 	case tea.KeyMsg:
 		if m.Type == tea.KeyRunes && string(m.Runes) == "r" {
-			// Immediate manual refresh.
-			return v, func() tea.Msg { return HealthTickMsg{} }
+			// Refresh the list only: an extra tick would shorten the stability window.
+			switch r := v.poll().(type) {
+			case InstallSuccessMsg:
+				v.services = r.Services
+			case HealthReportMsg:
+				v.services = r.Services
+			}
+			return v, nil
 		}
 
 	case spinner.TickMsg:

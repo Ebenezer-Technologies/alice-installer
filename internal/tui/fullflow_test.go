@@ -243,7 +243,9 @@ func TestFullFlowHappyPath(t *testing.T) {
 	// --- Step 16: Verify polls → all healthy → InstallSuccessMsg ---
 	// The verify Init returns a tea.Tick; for deterministic testing send HealthTickMsg directly.
 	_ = cmd
-	m, cmd = sendMsg(m, HealthTickMsg{})
+	for range compose.StablePolls {
+		m, cmd = sendMsg(m, HealthTickMsg{})
+	}
 	if !m.verify.done {
 		t.Error("verify should be done when all services are healthy")
 	}

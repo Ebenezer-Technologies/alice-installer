@@ -13,7 +13,8 @@ services:
     volumes:
       - postgresql_master_data1:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "${POSTGRES_USER}", "-p", "${POSTGRES_PORT}"]
+      # TCP only: the temporary server of the first start answers on the unix socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "${POSTGRES_USER}", "-p", "${POSTGRES_PORT}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -24,6 +25,9 @@ services:
     container_name: alice_backend
     command: ["node", "bin/www"]
     network_mode: "host"
+    # Private values created by the installer. Do not repeat them in "environment".
+    env_file:
+      - backend-auth.conf
     environment:
       - HOST_REDIS=${REDIS_HOST}
       - HOST_POSTGRES=${POSTGRES_HOST}
@@ -74,6 +78,8 @@ services:
     image: ${WEBSOCKET_IMAGE}
     container_name: alice_websocket
     network_mode: "host"
+    env_file:
+      - websocket-auth.conf
     environment:
       - HOST_REDIS=${REDIS_HOST}
       - HOST_POSTGRES=${POSTGRES_HOST}

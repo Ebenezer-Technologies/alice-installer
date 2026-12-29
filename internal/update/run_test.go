@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jcaltamar/alice-installer/internal/compose"
 	"github.com/jcaltamar/alice-installer/internal/platform"
@@ -60,7 +61,7 @@ func TestRun_RequiresPersistedArtifacts(t *testing.T) {
 			}
 
 			var out bytes.Buffer
-			err := Run(context.Background(), Config{WorkspaceDir: workspace}, Dependencies{
+			err := Run(context.Background(), Config{WorkspaceDir: workspace, VerifyPollInterval: time.Millisecond}, Dependencies{
 				Compose: &compose.FakeComposeRunner{},
 				GPU:     &platform.FakeGPUDetector{},
 			}, &out)
@@ -80,12 +81,13 @@ func TestRun_UsesPersistedArtifactsNonInteractive(t *testing.T) {
 	mustWrite(t, workspace+"/docker-compose.yml", "services: {}\n")
 
 	composeFake := &compose.FakeComposeRunner{
+		Healths:          healthy,
 		PullProgressMsgs: []compose.PullProgressMsg{{Raw: "pull line"}},
 		UpProgressMsgs:   []compose.UpProgressMsg{{Raw: "up line"}},
 	}
 
 	var out bytes.Buffer
-	err := Run(context.Background(), Config{WorkspaceDir: workspace}, Dependencies{
+	err := Run(context.Background(), Config{WorkspaceDir: workspace, VerifyPollInterval: time.Millisecond}, Dependencies{
 		Compose: composeFake,
 		GPU:     &platform.FakeGPUDetector{},
 	}, &out)
@@ -107,8 +109,8 @@ func TestRun_PullBeforeUpAndRecordsComposeArguments(t *testing.T) {
 	mustWrite(t, workspace+"/.env", "WORKSPACE=test\n")
 	mustWrite(t, workspace+"/docker-compose.yml", "services: {}\n")
 
-	composeFake := &compose.FakeComposeRunner{}
-	err := Run(context.Background(), Config{WorkspaceDir: workspace}, Dependencies{
+	composeFake := &compose.FakeComposeRunner{Healths: healthy}
+	err := Run(context.Background(), Config{WorkspaceDir: workspace, VerifyPollInterval: time.Millisecond}, Dependencies{
 		Compose: composeFake,
 		GPU:     &platform.FakeGPUDetector{},
 	}, &bytes.Buffer{})
@@ -145,7 +147,7 @@ func TestRun_DoesNotRunUpWhenPullFails(t *testing.T) {
 	mustWrite(t, workspace+"/docker-compose.yml", "services: {}\n")
 
 	composeFake := &compose.FakeComposeRunner{PullErr: errPullFailed}
-	err := Run(context.Background(), Config{WorkspaceDir: workspace}, Dependencies{
+	err := Run(context.Background(), Config{WorkspaceDir: workspace, VerifyPollInterval: time.Millisecond}, Dependencies{
 		Compose: composeFake,
 		GPU:     &platform.FakeGPUDetector{},
 	}, &bytes.Buffer{})
@@ -166,7 +168,7 @@ func TestRun_PropagatesUpFailure(t *testing.T) {
 	mustWrite(t, workspace+"/docker-compose.yml", "services: {}\n")
 
 	composeFake := &compose.FakeComposeRunner{UpErr: errUpFailed}
-	err := Run(context.Background(), Config{WorkspaceDir: workspace}, Dependencies{
+	err := Run(context.Background(), Config{WorkspaceDir: workspace, VerifyPollInterval: time.Millisecond}, Dependencies{
 		Compose: composeFake,
 		GPU:     &platform.FakeGPUDetector{},
 	}, &bytes.Buffer{})
@@ -218,8 +220,8 @@ func TestRun_GPUOverlaySelection(t *testing.T) {
 				mustWrite(t, workspace+"/docker-compose.gpu.yml", "services: {}\n")
 			}
 
-			composeFake := &compose.FakeComposeRunner{}
-			err := Run(context.Background(), Config{WorkspaceDir: workspace}, Dependencies{
+			composeFake := &compose.FakeComposeRunner{Healths: healthy}
+			err := Run(context.Background(), Config{WorkspaceDir: workspace, VerifyPollInterval: time.Millisecond}, Dependencies{
 				Compose: composeFake,
 				GPU: &platform.FakeGPUDetector{Info: platform.GPUInfo{
 					ToolkitInstalled: tt.gpuDetected,
@@ -250,9 +252,9 @@ func TestRun_ResolvesComposeFilesOnceAndReusesForPullAndUp(t *testing.T) {
 	mustWrite(t, workspace+"/docker-compose.yml", "services: {}\n")
 	mustWrite(t, workspace+"/docker-compose.gpu.yml", "services: {}\n")
 
-	composeFake := &compose.FakeComposeRunner{}
+	composeFake := &compose.FakeComposeRunner{Healths: healthy}
 	gpu := &countingGPUDetector{info: platform.GPUInfo{ToolkitInstalled: true}}
-	err := Run(context.Background(), Config{WorkspaceDir: workspace}, Dependencies{
+	err := Run(context.Background(), Config{WorkspaceDir: workspace, VerifyPollInterval: time.Millisecond}, Dependencies{
 		Compose: composeFake,
 		GPU:     gpu,
 	}, &bytes.Buffer{})
@@ -263,6 +265,8 @@ func TestRun_ResolvesComposeFilesOnceAndReusesForPullAndUp(t *testing.T) {
 		t.Fatalf("GPU detect calls = %d, want 1", gpu.calls)
 	}
 }
+
+var healthy = []compose.ServiceHealth{{Service: "backend", State: "running"}}
 
 var (
 	errPullFailed = errors.New("pull failed")

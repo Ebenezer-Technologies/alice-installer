@@ -22,6 +22,15 @@ func buildVerifyModel(runner *compose.FakeComposeRunner, timeout time.Duration) 
 	return m
 }
 
+// tickWindow sends as many ticks as a service needs to count as healthy.
+func tickWindow(m VerifyModel) (VerifyModel, tea.Cmd) {
+	var cmd tea.Cmd
+	for range compose.StablePolls {
+		m, cmd = m.Update(HealthTickMsg{})
+	}
+	return m, cmd
+}
+
 // TestVerifyModelInitReturnsCmd verifies Init() returns a Cmd.
 func TestVerifyModelInitReturnsCmd(t *testing.T) {
 	runner := &compose.FakeComposeRunner{
@@ -67,7 +76,7 @@ func TestVerifyModelAllHealthyEmitsInstallSuccessMsg(t *testing.T) {
 		},
 	}
 	m := buildVerifyModel(runner, 3*time.Minute)
-	m, cmd := m.Update(HealthTickMsg{})
+	m, cmd := tickWindow(m)
 	if !m.done {
 		t.Error("all healthy → model should be done")
 	}
@@ -104,18 +113,23 @@ func TestVerifyModelTimeoutEmitsInstallFailureMsg(t *testing.T) {
 	}
 }
 
-// TestVerifyModelRKeyTriggersImmediateTick verifies 'r' key causes a tick.
-func TestVerifyModelRKeyTriggersImmediateTick(t *testing.T) {
+// A manual refresh must not count as a poll: it would shorten the stability window.
+func TestVerifyModelRKeyRefreshesWithoutShorteningTheWindow(t *testing.T) {
 	runner := &compose.FakeComposeRunner{
 		Healths: []compose.ServiceHealth{
 			{Service: "backend", Status: "healthy", State: "running"},
 		},
 	}
 	m := buildVerifyModel(runner, 3*time.Minute)
-	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
-	_ = m
-	if cmd == nil {
-		t.Fatal("'r' key should return a non-nil Cmd (immediate tick)")
+	for range 2 * compose.StablePolls {
+		updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+		m = updated
+		if cmd != nil || m.done {
+			t.Fatal("'r' started another poll or finished the check")
+		}
+	}
+	if len(m.services) != 1 {
+		t.Fatal("'r' should refresh the list of services")
 	}
 }
 
@@ -157,8 +171,7 @@ func TestVerifyModel_IsReadyRule(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			runner := &compose.FakeComposeRunner{Healths: tt.healths}
 			m := buildVerifyModel(runner, 3*time.Minute)
-			m, cmd := m.Update(HealthTickMsg{})
-			_ = m
+			m, cmd := tickWindow(m)
 			if tt.wantSuccess {
 				if cmd == nil {
 					t.Fatal("expected a Cmd on success, got nil")

@@ -18,6 +18,10 @@ services:
               driver: nvidia
               count: -1
     environment:
+      ALICE_INGEST_AUTH: warn
+      ALICE_MEDIA_AUTH: enforce
+      ALICE_SERVICE_TOKEN: invented-service-token
+      ALICE_SERVICE_TOKEN_HOSTS: ""
       APIFACE: http://127.0.0.1:18080
       ASTERISK_AMI_HOST: 127.0.0.1
       ASTERISK_AMI_PASSWORD: ""
@@ -36,6 +40,7 @@ services:
       HOST_RTSP: 127.0.0.1:8554
       HOST_WEBSOCKET: 127.0.0.1
       HOSTDOCKER: http://127.0.0.1
+      JWT_SECRET: invented-jwt-secret-of-32-characters
       NODE_ENV: production
       NVIDIA_DRIVER_CAPABILITIES: all
       NVIDIA_VISIBLE_DEVICES: all
@@ -100,6 +105,8 @@ services:
       test:
         - CMD
         - pg_isready
+        - -h
+        - 127.0.0.1
         - -U
         - postgres
         - -p
@@ -177,6 +184,8 @@ services:
   websocket:
     container_name: alice_websocket
     environment:
+      ALICE_MEDIA_AUTH: enforce
+      ALICE_SERVICE_TOKEN: invented-service-token
       API_TIMEOUT: "30000"
       DEBUG: "false"
       HOST_BACKEND: 127.0.0.1

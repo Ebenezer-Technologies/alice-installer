@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/jcaltamar/alice-installer/internal/compose"
 	"github.com/jcaltamar/alice-installer/internal/workspace"
@@ -98,7 +99,11 @@ func (a TargetRollbackBackupAdapter) openStaging(path string) (stagingFile, erro
 // ComposeBackendProbe turns compose ps evidence into the narrow restore probes.
 // It accepts exactly one backend record; absent, duplicate, malformed, or failed
 // compose output is deliberately not evidence.
-type ComposeBackendProbe struct{ Compose compose.ComposeRunner }
+type ComposeBackendProbe struct {
+	Compose compose.ComposeRunner
+	// PollInterval and Timeout bound WaitHealthy; zero means the shared defaults.
+	PollInterval, Timeout time.Duration
+}
 
 // ComposePostgreSQLIdentityProbe accepts exactly one running record for the
 // immutable database service/container pair. It uses Compose's bounded JSON probe.
@@ -136,12 +141,30 @@ func (p ComposeBackendProbe) BackendStopped(ctx context.Context, files []string,
 	return backend.State == "exited" || backend.State == "created", nil
 }
 
+// WaitHealthy waits, as install and update do, for the backend to stay healthy:
+// right after its start it is always "starting".
 func (p ComposeBackendProbe) WaitHealthy(ctx context.Context, files []string, envFile string) error {
-	backend, err := p.backend(ctx, files, envFile)
-	if err != nil || !compose.IsReady(backend) {
+	if p.Compose == nil {
+		return ErrRestoreAdapterPrecondition
+	}
+	_, err := compose.WaitStable(ctx, backendOnly{ComposeRunner: p.Compose, probe: p}, files, envFile, p.PollInterval, p.Timeout, func(string) {})
+	if err != nil {
 		return ErrRestoreAdapterPrecondition
 	}
 	return nil
+}
+
+type backendOnly struct {
+	compose.ComposeRunner
+	probe ComposeBackendProbe
+}
+
+func (b backendOnly) HealthStatus(ctx context.Context, files []string, envFile string) ([]compose.ServiceHealth, error) {
+	backend, err := b.probe.backend(ctx, files, envFile)
+	if err != nil {
+		return nil, err
+	}
+	return []compose.ServiceHealth{backend}, nil
 }
 
 func (p ComposeBackendProbe) backend(ctx context.Context, files []string, envFile string) (compose.ServiceHealth, error) {

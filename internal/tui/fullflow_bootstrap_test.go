@@ -284,7 +284,9 @@ func TestFullFlowBootstrapHappyPath(t *testing.T) {
 
 	// --- Step 16: Verify → InstallSuccessMsg → StateResult ---
 	_ = cmd
-	m, cmd = sendMsg(m, HealthTickMsg{})
+	for range compose.StablePolls {
+		m, cmd = sendMsg(m, HealthTickMsg{})
+	}
 	successMsg := drainCmd(cmd)
 	if _, ok := successMsg.(InstallSuccessMsg); !ok {
 		t.Fatalf("all-healthy verify → should produce InstallSuccessMsg, got %T", successMsg)

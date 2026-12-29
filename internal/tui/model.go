@@ -861,6 +861,7 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			envTarget,
 			envInput,
 		)
+		m.envwrite.replacesLegacy = m.migrationPending
 		return m, m.envwrite.Init()
 
 	case EnvWrittenMsg:
