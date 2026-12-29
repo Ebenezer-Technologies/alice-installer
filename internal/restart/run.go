@@ -19,7 +19,7 @@ type Dependencies struct {
 	GPU     platform.GPUDetector
 }
 
-func Run(ctx context.Context, cfg Config, deps Dependencies, _ io.Writer) error {
+func Run(ctx context.Context, cfg Config, deps Dependencies, out io.Writer) error {
 	if deps.Compose == nil {
 		return fmt.Errorf("restart: compose runner is required")
 	}
@@ -32,7 +32,16 @@ func Run(ctx context.Context, cfg Config, deps Dependencies, _ io.Writer) error 
 		return fmt.Errorf("restart: %w", err)
 	}
 
-	files := workspace.ComposeFiles(ctx, deps.GPU, resolved)
+	files, created, err := workspace.PrepareAuth(workspace.ComposeFiles(ctx, deps.GPU, resolved), resolved)
+	if err != nil {
+		return fmt.Errorf("restart: %w", err)
+	}
+	if len(created) > 0 && out != nil {
+		for _, path := range created {
+			fmt.Fprintf(out, "[auth] wrote %s\n", path)
+		}
+		fmt.Fprintln(out, "[auth] a restart does not give running containers these values: run `alice-installer update`")
+	}
 	if err := deps.Compose.Restart(ctx, files, resolved.EnvFile); err != nil {
 		return fmt.Errorf("restart: %w", err)
 	}

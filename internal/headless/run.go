@@ -21,6 +21,7 @@ import (
 	"github.com/jcaltamar/alice-installer/internal/platform"
 	"github.com/jcaltamar/alice-installer/internal/ports"
 	"github.com/jcaltamar/alice-installer/internal/preflight"
+	"github.com/jcaltamar/alice-installer/internal/workspace"
 )
 
 // ErrReloginRequired is returned when the docker_group_add bootstrap action
@@ -223,6 +224,14 @@ func Run(ctx context.Context, cfg Config, deps Dependencies, out io.Writer) erro
 	logf(out, "env-write", "writing .env and compose files to %s…", deps.WorkspaceDir)
 	if err := os.MkdirAll(deps.WorkspaceDir, 0o755); err != nil {
 		return fmt.Errorf("env-write: create workspace dir: %w", err)
+	}
+	// Before the compose file: its presence tells an existing installation apart.
+	authFiles, err := workspace.EnsureAuthFiles(deps.WorkspaceDir, false)
+	if err != nil {
+		return fmt.Errorf("env-write: %w", err)
+	}
+	for _, path := range authFiles {
+		logf(out, "env-write", "wrote %s", path)
 	}
 
 	arch := deps.Arch.Detect()

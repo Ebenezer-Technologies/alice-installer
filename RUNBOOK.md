@@ -3,10 +3,11 @@
 ## Table of Contents
 
 1. [First-time install](#first-time-install)
-2. [Password rotation](#password-rotation)
-3. [Upgrade](#upgrade)
-4. [Uninstall](#uninstall)
-5. [Common issues](#common-issues)
+2. [Authentication values](#authentication-values)
+3. [Password rotation](#password-rotation)
+4. [Upgrade](#upgrade)
+5. [Uninstall](#uninstall)
+6. [Common issues](#common-issues)
 
 ---
 
@@ -55,6 +56,51 @@ The installer will:
 ```
 
 This runs all preflight checks and prints a report, then exits without writing files or starting services. Useful in CI or before committing to an install.
+
+---
+
+## Authentication values
+
+The installer keeps these private files (mode `0600`) in the workspace directory, next to `docker-compose.yml`. Their names and format are the ones of the backend's automatic deploy (`deploy/autodeploy/install.sh`), so either tool uses the files of the other.
+
+| File | Content |
+|---|---|
+| `backend-auth.conf` | `JWT_SECRET`, `ALICE_SERVICE_TOKEN`, `ALICE_SERVICE_TOKEN_HOSTS`, `ALICE_INGEST_AUTH`, `ALICE_MEDIA_AUTH` |
+| `websocket-auth.conf` | the same `ALICE_SERVICE_TOKEN` and `ALICE_MEDIA_AUTH` |
+
+- Install, update, restart and legacy migration create the missing ones. An existing file is never changed. If a required value is missing or invalid, or a file is readable by others, the command stops before touching containers and says what to fix.
+- `ALICE_INGEST_AUTH` starts in `warn`. `ALICE_MEDIA_AUTH` starts in `enforce` on a new installation, and in `warn` over an existing or legacy one, because screens already open still run the old web.
+- A compose file installed by an older installer has no `env_file` lines. Update and restart leave it as it is and add `docker-compose.override.yml`, which gives the files to the containers. If you already have an override without those lines, the command stops and names the line to add. To run compose by hand with `-f`, include the override too.
+- `restart` does not give running containers new values. Run `alice-installer update`.
+- **Back up both files with the rest of the installation**, in a place as protected as the server. New values log every user out.
+
+### Edge connected to a cloud
+
+An edge and its cloud share `JWT_SECRET` and `ALICE_SERVICE_TOKEN`. **Before installing the edge**, create `backend-auth.conf` in its workspace directory with the two values of the cloud, then install. The installer makes `websocket-auth.conf` from it.
+
+```sh
+dir="${XDG_CONFIG_HOME:-$HOME/.config}/alice-guardian"
+mkdir -p -m 700 "$dir"
+(umask 077 && "${EDITOR:-nano}" "$dir/backend-auth.conf")
+```
+
+```ini
+JWT_SECRET=<value of the cloud>
+ALICE_SERVICE_TOKEN=<value of the cloud>
+ALICE_SERVICE_TOKEN_HOSTS=<host of the cloud that receives the events>
+ALICE_INGEST_AUTH=warn
+ALICE_MEDIA_AUTH=enforce
+```
+
+On an edge that is already installed, set the same values in both files and run `alice-installer update`. Everyone on that edge has to log in again.
+
+### From `warn` to `enforce`
+
+1. Reload every open screen, so that it runs the new web.
+2. Read the backend and websocket logs for `[media-auth]` lines and give each listed client a credential.
+3. Set `ALICE_MEDIA_AUTH=enforce` in **both** files (add the line if it is not there).
+4. When every analytic and edge sends its token, set `ALICE_INGEST_AUTH=enforce` in `backend-auth.conf`.
+5. Run `alice-installer update` to recreate the containers. It also pulls the current images.
 
 ---
 
@@ -138,7 +184,9 @@ chmod +x alice-installer
 ./alice-installer update --workspace-dir /opt/alice-media
 ```
 
-`update` is non-interactive and does not regenerate install artifacts. It requires:
+**Update the installer before the new images are published.** An older installer does not create the [authentication values](#authentication-values), and the new backend exits with code 1 without them.
+
+`update` is non-interactive and does not regenerate install artifacts (it only adds missing authentication files). It requires:
 
 - `/opt/alice-media/.env`
 - `/opt/alice-media/docker-compose.yml`

@@ -21,6 +21,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jcaltamar/alice-installer/internal/assets"
 )
 
 var updateGolden = flag.Bool("update", false, "regenerate golden files")
@@ -28,7 +30,8 @@ var updateGolden = flag.Bool("update", false, "regenerate golden files")
 // composeConfigArgs builds the `docker compose config` command.
 // overlays is a list of additional -f files beyond the baseline.
 func composeConfigArgs(baselineFile, envFile string, overlays []string) []string {
-	args := []string{"compose", "-f", baselineFile}
+	// The project name is fixed because the files are rendered from a temporary folder.
+	args := []string{"compose", "--project-name", "assets", "-f", baselineFile}
 	for _, o := range overlays {
 		args = append(args, "-f", o)
 	}
@@ -114,8 +117,9 @@ func TestComposeRender(t *testing.T) {
 	docker := dockerBin(t)
 	dir := thisDir(t)
 
-	baselineFile := filepath.Join(dir, "docker-compose.yml")
-	gpuFile := filepath.Join(dir, "docker-compose.gpu.yml")
+	installed := installedDir(t)
+	baselineFile := filepath.Join(installed, "docker-compose.yml")
+	gpuFile := filepath.Join(installed, "docker-compose.gpu.yml")
 
 	goldenDir := filepath.Join(dir, "testdata")
 	if err := os.MkdirAll(goldenDir, 0755); err != nil {
@@ -145,6 +149,9 @@ func TestComposeRender(t *testing.T) {
 				"jcaltamare/aliceguardian:socket1",  // WEBSOCKET_IMAGE resolved (no -arm suffix)
 				"alice_redis",                        // redis service present
 				"redis:7-alpine",                    // redis image resolved
+				"JWT_SECRET: invented-jwt-secret-of-32-characters",
+				"ALICE_SERVICE_TOKEN: invented-service-token",
+				"ALICE_MEDIA_AUTH: enforce",
 			},
 			// runtime: nvidia must NOT appear in baseline; leaked password must be gone
 			wantAbsent: []string{
@@ -167,6 +174,14 @@ func TestComposeRender(t *testing.T) {
 			wantAbsent:   nil,
 			wantExitZero: true,
 			golden:       "baseline_with_gpu.golden",
+		},
+		{
+			name:         "baseline_with_override_of_the_automatic_deploy",
+			overlays:     []string{filepath.Join(installed, "docker-compose.override.yml")},
+			envKV:        fullEnv(),
+			wantContains: []string{"ALICE_SERVICE_TOKEN: invented-service-token"},
+			wantExitZero: true,
+			golden:       "baseline_no_gpu.golden", // the override changes nothing
 		},
 		{
 			name: "baseline_missing_postgres_password",
@@ -239,6 +254,28 @@ func TestComposeRender(t *testing.T) {
 			}
 		})
 	}
+}
+
+// installedDir lays out the compose files as an installation does, with invented
+// authentication values and the override that the automatic deploy writes.
+func installedDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	token := "ALICE_SERVICE_TOKEN=invented-service-token\nALICE_MEDIA_AUTH=enforce\n"
+	files := map[string]string{
+		"docker-compose.yml":     string(assets.DockerComposeYAML),
+		"docker-compose.gpu.yml": string(assets.DockerComposeGPU),
+		"backend-auth.conf":      "JWT_SECRET=invented-jwt-secret-of-32-characters\nALICE_SERVICE_TOKEN_HOSTS=\nALICE_INGEST_AUTH=warn\n" + token,
+		"websocket-auth.conf":    token,
+		"docker-compose.override.yml": "services:\n  backend:\n    env_file:\n      - backend-auth.conf\n" +
+			"  websocket:\n    env_file:\n      - websocket-auth.conf\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }
 
 // withoutKey returns a copy of m without the specified key.

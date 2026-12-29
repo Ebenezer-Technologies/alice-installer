@@ -62,6 +62,8 @@ Update mode is non-interactive. It reuses `docker-compose.yml` and `.env` from t
 
 If `.env` or `docker-compose.yml` are missing, update exits with an actionable error instead of falling back to install flows.
 
+Before pulling, update creates the [authentication values](#authentication-values) if they are missing.
+
 Use `alice-installer restart` when you only need to restart running services without pulling images or recreating containers.
 
 ```sh
@@ -73,6 +75,15 @@ alice-installer restart --workspace-dir /opt/alice-media
 ```
 
 Restart mode is non-interactive and reuses the same persisted artifact contract as update (`.env`, `docker-compose.yml`, optional `docker-compose.gpu.yml`). It executes exact `docker compose restart` semantics (no install fallback, no `down/up`, no `pull/up`).
+
+## Authentication values
+
+The backend does not start without `JWT_SECRET`, and the backend and websocket must share `ALICE_SERVICE_TOKEN`. Install, update, restart and legacy migration create what is missing in two private files (mode `0600`) next to `docker-compose.yml`: `backend-auth.conf` and `websocket-auth.conf`. Existing files are never changed.
+
+- **Back them up with the installation.** New values log every user out and break the link between an edge and its cloud.
+- **Update the installer before the new images are published.** An older installer does not create these values, and the new backend exits without them.
+
+See [RUNBOOK.md](RUNBOOK.md#authentication-values) for edges connected to a cloud and for going from `warn` to `enforce`.
 
 ## Manual install
 

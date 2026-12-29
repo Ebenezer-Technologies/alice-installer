@@ -34,7 +34,13 @@ func Run(ctx context.Context, cfg Config, deps Dependencies, out io.Writer) erro
 	if err != nil {
 		return err
 	}
-	files := workspace.ComposeFiles(ctx, deps.GPU, resolved)
+	files, created, err := workspace.PrepareAuth(workspace.ComposeFiles(ctx, deps.GPU, resolved), resolved)
+	if err != nil {
+		return err
+	}
+	for _, path := range created {
+		fmt.Fprintf(out, "[auth] wrote %s\n", path)
+	}
 
 	if err := runPull(ctx, deps, files, resolved.EnvFile, out); err != nil {
 		return err

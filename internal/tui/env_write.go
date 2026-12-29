@@ -11,6 +11,7 @@ import (
 
 	"github.com/jcaltamar/alice-installer/internal/envgen"
 	"github.com/jcaltamar/alice-installer/internal/theme"
+	"github.com/jcaltamar/alice-installer/internal/workspace"
 )
 
 // EnvWriteModel renders the .env file generation + write screen.
@@ -32,6 +33,8 @@ type EnvWriteModel struct {
 	err          error
 	done         bool
 	writtenPath  string
+	// replacesLegacy is set while this install migrates a legacy deployment.
+	replacesLegacy bool
 }
 
 // NewEnvWriteModel constructs an EnvWriteModel.
@@ -65,6 +68,11 @@ func (e EnvWriteModel) Init() tea.Cmd {
 	return func() tea.Msg {
 		// Ensure the workspace directory exists.
 		if err := os.MkdirAll(e.workspaceDir, 0o700); err != nil {
+			return InstallFailureMsg{Err: err, Stage: "env-write"}
+		}
+
+		// Before the compose file: its presence tells an existing installation apart.
+		if _, err := workspace.EnsureAuthFiles(e.workspaceDir, e.replacesLegacy); err != nil {
 			return InstallFailureMsg{Err: err, Stage: "env-write"}
 		}
 

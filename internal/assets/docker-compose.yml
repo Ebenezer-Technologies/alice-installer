@@ -24,6 +24,9 @@ services:
     container_name: alice_backend
     command: ["node", "bin/www"]
     network_mode: "host"
+    # Private values created by the installer. Do not repeat them in "environment".
+    env_file:
+      - backend-auth.conf
     environment:
       - HOST_REDIS=${REDIS_HOST}
       - HOST_POSTGRES=${POSTGRES_HOST}
@@ -74,6 +77,8 @@ services:
     image: ${WEBSOCKET_IMAGE}
     container_name: alice_websocket
     network_mode: "host"
+    env_file:
+      - websocket-auth.conf
     environment:
       - HOST_REDIS=${REDIS_HOST}
       - HOST_POSTGRES=${POSTGRES_HOST}
