@@ -8,6 +8,9 @@ import (
 	"time"
 )
 
+// LegacyPostgreSQLNotReadyCode means PM2 was left stopped: its database did not answer.
+const LegacyPostgreSQLNotReadyCode = "legacy-postgres-not-ready"
+
 type PreInstallMigrationCoordinator struct {
 	Legacy          BackupRevalidator
 	PM2             installation.LegacyPM2Quiescer
@@ -19,6 +22,8 @@ type PreInstallMigrationLease struct {
 	quiescence  installation.PM2Quiescence
 	containerID string
 	disposition ContainerDisposition
+	sourceHost  string
+	sourcePort  int
 	pm2Only     bool
 	mu          sync.Mutex
 	consumed    bool
@@ -73,6 +78,12 @@ func (c *PreInstallMigrationCoordinator) Begin(ctx context.Context, backup Backu
 				containerErr = errors.Join(errors.New(DispositionRecoveryUnprovenCode), recoveryErr)
 			}
 		}
+		// The container still exists unless the removal went through: PM2 waits for it.
+		stillExists := disposition == DispositionStop || result.Code == DispositionStoppedCode
+		if stillExists && (containerErr != nil || c.waitDatabase(backup.SourceHost, backup.SourcePort) != nil) {
+			// Left to the recovery, which tries again and says what to do.
+			return &PreInstallMigrationLease{owner: c, quiescence: cloneQuiescence(quiescence), containerID: containerID, disposition: DispositionStop, sourceHost: backup.SourceHost, sourcePort: backup.SourcePort}, errors.Join(errors.New("legacy container disposition failed"), containerErr)
+		}
 		_, pm2Err := c.recover(quiescence)
 		if containerErr != nil {
 			return nil, errors.Join(errors.New("legacy container disposition failed"), containerErr, pm2Err)
@@ -82,7 +93,7 @@ func (c *PreInstallMigrationCoordinator) Begin(ctx context.Context, backup Backu
 		}
 		return nil, errors.New("legacy container disposition failed")
 	}
-	return &PreInstallMigrationLease{owner: c, quiescence: cloneQuiescence(quiescence), containerID: containerID, disposition: disposition}, nil
+	return &PreInstallMigrationLease{owner: c, quiescence: cloneQuiescence(quiescence), containerID: containerID, disposition: disposition, sourceHost: backup.SourceHost, sourcePort: backup.SourcePort}, nil
 }
 func (c *PreInstallMigrationCoordinator) CompleteSuccess(lease *PreInstallMigrationLease) error {
 	_, _, err := c.consume(lease)
@@ -99,6 +110,13 @@ func (c *PreInstallMigrationCoordinator) CompleteFailure(lease *PreInstallMigrat
 		container, containerErr = c.Container.Recover(containerCtx, lease.containerID, lease.disposition)
 		cancelContainer()
 	}
+	// PM2 applications must not start against a database that is not there. A
+	// removed container has no database to wait for.
+	if !lease.pm2Only && lease.disposition == DispositionStop {
+		if containerErr != nil || !container.Verified || c.waitDatabase(lease.sourceHost, lease.sourcePort) != nil {
+			return installation.PM2Recovery{Code: LegacyPostgreSQLNotReadyCode}, errors.Join(errors.New(LegacyPostgreSQLNotReadyCode), containerErr)
+		}
+	}
 	pm2Ctx, cancelPM2 := c.recoveryContext()
 	pm2, pm2Err := c.PM2.Recover(pm2Ctx, quiescence)
 	cancelPM2()
@@ -108,6 +126,15 @@ func (c *PreInstallMigrationCoordinator) CompleteFailure(lease *PreInstallMigrat
 		pm2.Code = DispositionRecoveryUnprovenCode
 	}
 	return pm2, errors.Join(containerErr, pm2Err)
+}
+
+// LegacyPostgreSQLReadyLimit is how long the recovery waits for the old database.
+const LegacyPostgreSQLReadyLimit = 2 * time.Minute
+
+func (c *PreInstallMigrationCoordinator) waitDatabase(host string, port int) error {
+	ctx, cancel := context.WithTimeout(context.Background(), LegacyPostgreSQLReadyLimit)
+	defer cancel()
+	return c.Container.WaitAccepting(ctx, host, port)
 }
 func (c *PreInstallMigrationCoordinator) recover(quiescence installation.PM2Quiescence) (installation.PM2Recovery, error) {
 	ctx, cancel := c.recoveryContext()

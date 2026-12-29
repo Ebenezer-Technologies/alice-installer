@@ -33,13 +33,12 @@ func (c *TargetDatabaseConfig) Release() {
 }
 
 // WritePGPass emits a target credential only to the caller's protected writer.
-// It never returns the password and consumes the private value after use.
+// It never returns the password; the owner of c calls Release after the last use.
 func (c *TargetDatabaseConfig) WritePGPass(w io.Writer) error {
 	if w == nil || len(c.password.bytes) == 0 {
 		return targetEnvError("target-env-credential")
 	}
 	_, err := fmt.Fprintf(w, "%s:%d:*:%s:%s\n", pgpassField(c.Host), c.Port, pgpassField(c.User), pgpassField(string(c.password.bytes)))
-	c.Release()
 	return err
 }
 

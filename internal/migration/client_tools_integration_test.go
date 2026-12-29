@@ -5,6 +5,7 @@ package migration
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jcaltamar/alice-installer/internal/assets"
+	"github.com/jcaltamar/alice-installer/internal/compose"
 	"github.com/jcaltamar/alice-installer/internal/envgen"
 	"github.com/jcaltamar/alice-installer/internal/platform"
 	"github.com/jcaltamar/alice-installer/internal/secrets"
@@ -46,6 +48,64 @@ func (e joinedExecutor) Run(ctx context.Context, spec ProcessSpec, stdout io.Wri
 	}
 	spec.Args = args
 	return OSBinaryExecutor{}.Run(ctx, spec, stdout)
+}
+
+// TestMigrationRecoveryAndImagesIntegration checks the readiness probe and the
+// image check against real Docker.
+func TestMigrationRecoveryAndImagesIntegration(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Getenv("ALICE_MIGRATION_INTEGRATION") != "1" {
+		t.Skip("requires Linux and ALICE_MIGRATION_INTEGRATION=1")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	start := func(name, script string) {
+		t.Cleanup(func() { integrationCleanup("rm", "--force", "--volumes", name) })
+		if err := exec.CommandContext(ctx, "docker", "run", "--detach", "--name", name, "--network", "none", "--env", "POSTGRES_HOST_AUTH_METHOD=trust", "--entrypoint", "sh", string(PostgreSQLClientImage), "-c", script).Run(); err != nil {
+			t.Fatalf("start %s: %v", name, err)
+		}
+	}
+	id := integrationFixtureID(t)
+	slow, never := "alice-migfix-slow-"+id, "alice-migfix-never-"+id
+	start(never, "sleep 600")
+	start(slow, "sleep 8; exec docker-entrypoint.sh postgres")
+	began := time.Now()
+	if err := (DockerLegacyContainerController{Executor: joinedExecutor{slow}}).WaitAccepting(ctx, "127.0.0.1", 5432); err != nil {
+		t.Fatalf("WaitAccepting() error = %v", err)
+	}
+	if waited := time.Since(began); waited < 7*time.Second {
+		t.Fatalf("answered after %s, before PostgreSQL started", waited)
+	}
+	short, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	if err := (DockerLegacyContainerController{Executor: joinedExecutor{never}}).WaitAccepting(short, "127.0.0.1", 5432); err == nil {
+		t.Fatal("a server that never started was accepted")
+	}
+
+	directory := t.TempDir()
+	if _, err := workspace.EnsureAuthFiles(directory, true); err != nil {
+		t.Fatal(err)
+	}
+	templater := envgen.Templater{}
+	rendered, err := templater.Render(assets.EnvExample, envgen.Input{Workspace: "migfix", Arch: platform.ArchAMD64})
+	if err != nil {
+		t.Fatal(err)
+	}
+	composeFile, envFile := filepath.Join(directory, "docker-compose.yml"), filepath.Join(directory, "target")
+	absent := strings.Replace(string(assets.DockerComposeYAML), "timescale/timescaledb:latest-pg15", "alice-migfix.invalid/absent:1", 1)
+	for path, data := range map[string][]byte{composeFile: []byte(absent), envFile: rendered} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runner := compose.NewCLICompose(&platform.OSCommandRunner{}, &platform.OSStreamingCommandRunner{})
+	progress := make(chan compose.PullProgressMsg, 1024)
+	if err := runner.Pull(ctx, []string{composeFile}, envFile, []string{compose.PostgreSQLService}, progress); err == nil {
+		t.Fatal("pull of an image no registry serves succeeded")
+	}
+	missing, err := runner.MissingImages(ctx, []string{composeFile}, envFile, []string{compose.PostgreSQLService})
+	if err != nil || len(missing) != 1 || missing[0] != "alice-migfix.invalid/absent:1" {
+		t.Fatalf("MissingImages() = %v, %v", missing, err)
+	}
 }
 
 // absentImageExecutor asks Docker for an image no registry can serve.
@@ -93,11 +153,12 @@ func TestMigrationClientToolsIntegration(t *testing.T) {
 
 	id := integrationFixtureID(t)
 	source, target := "alice-migfix-src-"+id, "alice-migfix-dst-"+id
-	start := func(name, user, database, image string) {
+	start := func(name, user, database, image string, extra ...string) {
 		t.Cleanup(func() { integrationCleanup("rm", "--force", "--volumes", name) })
 		// The password travels in the environment only, never in argv.
-		cmd := exec.CommandContext(ctx, "docker", "run", "--detach", "--name", name, "--network", "none",
-			"--env", "POSTGRES_USER="+user, "--env", "POSTGRES_DB="+database, "--env", "POSTGRES_PASSWORD", image)
+		args := []string{"run", "--detach", "--name", name, "--network", "none",
+			"--env", "POSTGRES_USER=" + user, "--env", "POSTGRES_DB=" + database, "--env", "POSTGRES_PASSWORD"}
+		cmd := exec.CommandContext(ctx, "docker", append(append(args, extra...), image)...)
 		cmd.Env = append(os.Environ(), "POSTGRES_PASSWORD="+password)
 		if err := cmd.Run(); err != nil {
 			t.Fatalf("start %s: %v", image, err)
@@ -111,7 +172,8 @@ func TestMigrationClientToolsIntegration(t *testing.T) {
 		}
 	}
 	start(source, "guardian", "legacy_app", migfixSourceImage)
-	start(target, cfg.User, cfg.Database, migfixTargetImage)
+	// Password on the loopback too: "trust" would hide a lost password.
+	start(target, cfg.User, cfg.Database, migfixTargetImage, "--env", "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256")
 	query := func(server, user, database, sql string) string {
 		var out, errOut bytes.Buffer
 		cmd := exec.CommandContext(ctx, "docker", "exec", server, "psql", "--username="+user, "--dbname="+database, "--set=ON_ERROR_STOP=1", "--tuples-only", "--no-align", "--command="+sql)
@@ -122,6 +184,10 @@ func TestMigrationClientToolsIntegration(t *testing.T) {
 		return strings.TrimSpace(out.String())
 	}
 	query(source, "guardian", "legacy_app", "CREATE TABLE people (id serial PRIMARY KEY, name text NOT NULL); INSERT INTO people (name) VALUES ('a'), ('b'), ('c');")
+	// Thousands of archive entries; batches keep each transaction within the lock table.
+	for first := 1; first <= 1000; first += 200 {
+		query(source, "guardian", "legacy_app", fmt.Sprintf("DO $$ BEGIN FOR i IN %d..%d LOOP EXECUTE format('CREATE TABLE bulk_%%s (id serial PRIMARY KEY, name text UNIQUE, at timestamptz DEFAULT now()); CREATE INDEX ON bulk_%%s (at)', i, i); END LOOP; END $$;", first, first+199))
+	}
 	query(target, cfg.User, cfg.Database, "CREATE TABLE fresh_install (id integer); INSERT INTO fresh_install VALUES (7);")
 
 	validator := PostgreSQLArchiveValidator{Executor: joinedExecutor{target}, Timeout: 2 * time.Minute}
@@ -147,6 +213,9 @@ func TestMigrationClientToolsIntegration(t *testing.T) {
 	file, err := os.OpenFile(legacyDump, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err := (DatabaseSpaceCheck{Executor: joinedExecutor{source}}).Check(ctx, legacyConfig, credential, t.TempDir()); err != nil {
+		t.Fatalf("space check: %v", err)
 	}
 	result := RunHelper(ctx, joinedExecutor{source}, run, credential, file)
 	if err := file.Close(); err != nil || result.Outcome != ProcessSucceeded {
@@ -175,6 +244,9 @@ func TestMigrationClientToolsIntegration(t *testing.T) {
 	evidence, _, err := replacement.Replace(ctx, cfg, ValidatedBackup{ref: BackupRef{DumpPath: legacyDump}})
 	if err != nil || !databaseValid(evidence) {
 		t.Fatalf("restore of the legacy archive: %#v, %v", evidence, err)
+	}
+	if got := query(target, cfg.User, cfg.Database, "SELECT count(*) FROM pg_indexes WHERE tablename LIKE 'bulk\\_%'"); got != "3000" {
+		t.Fatalf("restored indexes = %q", got)
 	}
 	if got := query(target, cfg.User, cfg.Database, "SELECT string_agg(name, ',' ORDER BY id) FROM people"); got != "a,b,c" {
 		t.Fatalf("restored rows = %q", got)

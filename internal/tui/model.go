@@ -68,6 +68,8 @@ const (
 	StateDockerAuthFailed       State = iota
 	StateMigrationAuthCheck     State = iota
 	StateMigrationAuthRefresh   State = iota
+	// StateMigrationImages downloads the new images before the legacy backup.
+	StateMigrationImages
 )
 
 // TemplateAssets bundles the embedded installer assets.
@@ -166,6 +168,7 @@ type Model struct {
 	migrationLease               *migration.PreInstallMigrationLease
 	migrationRecoveryCode        string
 	recoveryRan                  bool
+	backupAuthPending            bool
 	recoveryTargets              []migration.PM2Target
 	newStackStopFailed           bool
 	migrationDiagnostic          *installation.PM2ObservationDiagnostic
@@ -301,6 +304,11 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 
 	case tea.KeyMsg:
+		// A running recovery must finish: these keys would start a second one on
+		// a lease already used.
+		if m.state == StateMigrationRecovery && (msg.Type == tea.KeyCtrlC || msg.Type == tea.KeyEsc || msg.String() == "q") {
+			return m, nil
+		}
 		switch {
 		case msg.Type == tea.KeyCtrlC:
 			if m.state == StateBackupRunning && m.backupCancel != nil {
@@ -535,6 +543,14 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			}
 			return m.beginAuthorizedMigrationRecovery()
 		}
+		if m.backupAuthPending {
+			m.backupAuthPending = false
+			if msg.Err != nil {
+				m.state, m.migrationRecoveryCode = StateMigrationResult, "migration-auth-refresh-failed"
+				return m, nil
+			}
+			return m.startBackup()
+		}
 		if m.quiescenceAuthPending {
 			m.quiescenceAuthPending = false
 			if msg.Err != nil {
@@ -572,24 +588,24 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		if m.state != StateBackupConfirm || m.deps.LegacyBackupAction == nil {
 			return m, nil
 		}
-		m.state = StateBackupRunning
-		ctx, cancel := context.WithCancel(context.Background())
-		m.backupCancel = cancel
-		m.backupStage = migration.BackupProgressPreparing
-		m.backupElapsed = 0
-		m.backupCancelling = false
-		progress := make(chan tea.Msg, 6)
-		m.backupProgress = progress
-		run := func() tea.Msg {
-			defer close(progress)
-			if action, ok := m.deps.LegacyBackupAction.(legacyBackupProgressAction); ok {
-				result := action.RunWithProgress(ctx, m.backupPlan, func(stage migration.BackupProgressStage) { progress <- BackupProgressMsg{Stage: stage} })
-				return BackupCompletedMsg{Result: result}
-			}
-			return BackupCompletedMsg{Result: m.deps.LegacyBackupAction.Run(ctx, m.backupPlan)}
-		}
-		return m, tea.Batch(run, m.backupSpinner.Tick, backupElapsedTick(), waitBackupProgress(progress))
+		return m.beginMigrationImages()
 
+	case MigrationImagesReadyMsg:
+		if m.state != StateMigrationImages {
+			return m, nil
+		}
+		if msg.Err != nil {
+			m.log(runlog.Event{Event: "migration-images", Stage: "images", Status: "failed", Code: "migration-images-failed", Fields: runlog.Fields{ErrorClass: safeErrorClass(msg.Err)}})
+			m.originalFailure = &InstallFailureMsg{Err: imagesUnavailableError{msg.Err}, Stage: "migration-images"}
+			m.state, m.migrationRecoveryCode = StateMigrationResult, "nothing-to-recover"
+			return m, nil
+		}
+		// A long download outlives the sudo ticket the backup needs.
+		if m.deps.MigrationAuthRefresher == nil {
+			return m.startBackup()
+		}
+		m.state, m.backupAuthPending = StateMigrationAuthRefresh, true
+		return m, m.deps.MigrationAuthRefresher.Refresh()
 	case BackupProgressMsg:
 		if m.state != StateBackupRunning || m.backupCancelling {
 			return m, nil
@@ -895,9 +911,7 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			m.asteriskSetup = NewAsteriskSetupModel(m.deps.Theme, m.deps.AsteriskInstaller, m.asteriskOptions)
 			return m, m.asteriskSetup.Init()
 		}
-		m.state = StatePull
-		m.pull = NewPullModel(m.deps.Theme, m.deps.Compose, m.composeFiles, m.envPath, m.composeServices)
-		return m, m.pull.Init()
+		return m.startPull()
 
 	case AsteriskSetupCompleteMsg:
 		updated, cmd := m.asteriskSetup.Update(msg)
@@ -905,9 +919,7 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		return m, cmd
 
 	case PullStartedMsg:
-		m.state = StatePull
-		m.pull = NewPullModel(m.deps.Theme, m.deps.Compose, m.composeFiles, m.envPath, m.composeServices)
-		return m, m.pull.Init()
+		return m.startPull()
 
 	case DeployStartedMsg:
 		m.state = StateDeploy
@@ -1033,6 +1045,9 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		updated, cmd = m.asteriskSetup.Update(msg)
 		m.asteriskSetup = updated
 
+	case StateMigrationImages:
+		m.pull, cmd = m.pull.Update(msg)
+
 	case StatePull:
 		var updated PullModel
 		updated, cmd = m.pull.Update(msg)
@@ -1073,8 +1088,39 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 	return m, cmd
 }
 
+func (m Model) startBackup() (Model, tea.Cmd) {
+	m.state = StateBackupRunning
+	ctx, cancel := context.WithCancel(context.Background())
+	m.backupCancel = cancel
+	m.backupStage = migration.BackupProgressPreparing
+	m.backupElapsed = 0
+	m.backupCancelling = false
+	progress := make(chan tea.Msg, 6)
+	m.backupProgress = progress
+	run := func() tea.Msg {
+		defer close(progress)
+		if action, ok := m.deps.LegacyBackupAction.(legacyBackupProgressAction); ok {
+			result := action.RunWithProgress(ctx, m.backupPlan, func(stage migration.BackupProgressStage) { progress <- BackupProgressMsg{Stage: stage} })
+			return BackupCompletedMsg{Result: result}
+		}
+		return BackupCompletedMsg{Result: m.deps.LegacyBackupAction.Run(ctx, m.backupPlan)}
+	}
+	return m, tea.Batch(run, m.backupSpinner.Tick, backupElapsedTick(), waitBackupProgress(progress))
+}
+
+// startPull goes straight on in a migration: its images were pulled and checked
+// before anything was stopped.
+func (m Model) startPull() (tea.Model, tea.Cmd) {
+	if m.hasLiveMigrationLease() {
+		return m.Update(PullCompleteMsg{})
+	}
+	m.state = StatePull
+	m.pull = NewPullModel(m.deps.Theme, m.deps.Compose, m.composeFiles, m.envPath, m.composeServices)
+	return m, m.pull.Init()
+}
+
 func stateName(state State) string {
-	names := [...]string{"splash", "preflight", "bootstrap", "workspace-input", "optional-packages", "port-scan", "env-write", "asterisk-setup", "pull", "deploy", "verify", "result", "detecting", "context-menu", "updating", "blocked-operation", "action-result", "migration-environment", "migration-auth", "migration-auth-failed", "backup-preflight", "backup-confirm", "backup-running", "backup-result", "migration-blocked", "database-restore", "migration-result", "migration-quiescence", "migration-recovery", "migration-success", "migration-confirm", "migration-cancelled", "migration-disposition", "migration-remove-confirm", "docker-auth", "docker-auth-failed", "migration-authorization-check", "migration-authorization-refresh"}
+	names := [...]string{"splash", "preflight", "bootstrap", "workspace-input", "optional-packages", "port-scan", "env-write", "asterisk-setup", "pull", "deploy", "verify", "result", "detecting", "context-menu", "updating", "blocked-operation", "action-result", "migration-environment", "migration-auth", "migration-auth-failed", "backup-preflight", "backup-confirm", "backup-running", "backup-result", "migration-blocked", "database-restore", "migration-result", "migration-quiescence", "migration-recovery", "migration-success", "migration-confirm", "migration-cancelled", "migration-disposition", "migration-remove-confirm", "docker-auth", "docker-auth-failed", "migration-authorization-check", "migration-authorization-refresh", "migration-images"}
 	if int(state) < 0 || int(state) >= len(names) {
 		return "unknown"
 	}
@@ -1108,7 +1154,7 @@ func rollbackName(status migration.RollbackStatus) string {
 func (m Model) backupConfirmationView() string {
 	review := m.backupPlan.Review()
 	return m.deps.Theme.Primary.Bold(true).Render("Review PostgreSQL backup") + fmt.Sprintf(
-		"\n\nSelected environment: %s\nEndpoint: %s\nDatabase: %s\nUser: %s\nContainer ID: %s\nImage: %s\nDestination: %s\n\nNo backup artifact has been created. Confirm to create a validated backup in the protected destination.\n\nPress Enter to confirm or Escape to cancel.\n",
+		"\n\nSelected environment: %s\nEndpoint: %s\nDatabase: %s\nUser: %s\nContainer ID: %s\nImage: %s\nDestination: %s\n\nNo backup artifact has been created. Confirm to download the images of the new services and create a validated backup in the protected destination.\n\nPress Enter to confirm or Escape to cancel.\n",
 		review.Environment,
 		review.Endpoint,
 		review.Database,
@@ -1175,6 +1221,9 @@ func (m Model) View() string {
 		if m.migrationRecoveryAuthPending {
 			return m.deps.Theme.TextMuted.Render("Requesting migration authorization in the terminal before bounded recovery…")
 		}
+		if m.backupAuthPending {
+			return m.deps.Theme.TextMuted.Render("Requesting migration authorization in the terminal before the backup…")
+		}
 		return m.deps.Theme.TextMuted.Render("Migration authorization expired. Requesting authorization in the terminal before deploy…")
 	case StateDockerAuth:
 		return m.deps.Theme.TextMuted.Render("Requesting Docker authorization in the terminal…")
@@ -1184,6 +1233,8 @@ func (m Model) View() string {
 		return m.deps.Theme.TextMuted.Render("Reviewing legacy backup prerequisites…")
 	case StateBackupConfirm:
 		return m.backupConfirmationView()
+	case StateMigrationImages:
+		return m.migrationImagesView()
 	case StateBackupRunning:
 		return m.backupRunningView()
 	case StateMigrationConfirm:
@@ -1275,9 +1326,15 @@ func waitBackupProgress(progress <-chan tea.Msg) tea.Cmd {
 func (m Model) backupResultView() string {
 	var b strings.Builder
 	b.WriteString(m.deps.Theme.Primary.Bold(true).Render("Backup did not validate"))
-	b.WriteString("\n\nLater migration steps remain blocked.\n\n")
+	b.WriteString("\n\nLater migration steps remain blocked. Nothing was stopped.\n\n")
 	b.WriteString(m.backupStagesView())
 	b.WriteString(fmt.Sprintf("\nFailure code: %s\nRemediation: %s\n", m.backupResult.FailureCode.String(), m.backupResult.Remediation.String()))
+	if detail := m.backupResult.Detail; detail != "" {
+		if m.width > 0 {
+			detail = lipgloss.NewStyle().Width(m.width).Render(detail)
+		}
+		b.WriteString("\n" + detail + "\n")
+	}
 	return b.String()
 }
 

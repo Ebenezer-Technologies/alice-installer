@@ -963,6 +963,13 @@ func TestInteractiveProductionMigrationUsesOnlySudoDockerAdapters(t *testing.T) 
 	if !ok {
 		t.Fatalf("archive validator = %T", action.Validator)
 	}
+	space, ok := action.Space.(migration.DatabaseSpaceCheck)
+	if !ok {
+		t.Fatalf("disk space check = %T", action.Space)
+	}
+	if _, ok := space.Executor.(migration.SudoDockerExecutor); !ok {
+		t.Fatalf("disk space check executor = %T", space.Executor)
+	}
 	if _, ok := validator.Executor.(migration.SudoDockerExecutor); !ok {
 		t.Fatalf("archive validator executor = %T", validator.Executor)
 	}

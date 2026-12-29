@@ -417,6 +417,33 @@ func TestCLICompose_StopNewStackStopsOnlyThePortHoldersAndRemovesNothing(t *test
 	}
 }
 
+type imageRunner struct {
+	absent string
+	calls  []string
+}
+
+func (r *imageRunner) Run(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+	r.calls = append(r.calls, strings.Join(args, " "))
+	if args[0] == "compose" {
+		return []byte(`{"services":{"backend":{"image":"reg/backend:1"},"web":{"image":"reg/web:1"},"redis":{"image":"redis:7-alpine"}}}`), nil, nil
+	}
+	if args[len(args)-1] == r.absent {
+		return nil, nil, errors.New("no such image")
+	}
+	return []byte("sha256:1\n"), nil, nil
+}
+
+func TestCLICompose_MissingImagesInspectsOnlyTheSelectedServices(t *testing.T) {
+	runner := &imageRunner{absent: "reg/web:1"}
+	missing, err := compose.NewCLICompose(runner, nil).MissingImages(context.Background(), []string{"base.yml"}, ".env", []string{"backend", "web"})
+	if err != nil || len(missing) != 1 || missing[0] != "reg/web:1" {
+		t.Fatalf("MissingImages() = %v, %v", missing, err)
+	}
+	if strings.Contains(strings.Join(runner.calls, "\n"), "redis:7-alpine") {
+		t.Fatalf("inspected a service left out: %v", runner.calls)
+	}
+}
+
 func TestCLICompose_ServiceControlRejectsUnsafeServicesWithoutExecution(t *testing.T) {
 	for _, service := range []string{"", " ", "backend postgresql-master", "postgresql-master", "alice_backend", "down", "restart"} {
 		t.Run(service, func(t *testing.T) {

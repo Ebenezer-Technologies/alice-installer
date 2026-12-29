@@ -57,7 +57,7 @@ func (m Model) beginMigrationQuiescence() (Model, tea.Cmd) {
 	m.quiescenceCancel = cancel
 	m.state = StateMigrationQuiescence
 	handoff, runner := m.deps.MigrationHandoff, m.deps.Compose
-	backup := migration.BackupRef{DumpPath: m.backupResult.DumpPath, ManifestPath: m.backupResult.ManifestPath, SHA256: m.backupResult.SHA256, Size: m.backupResult.Size}
+	backup := migration.BackupRef{DumpPath: m.backupResult.DumpPath, ManifestPath: m.backupResult.ManifestPath, SHA256: m.backupResult.SHA256, Size: m.backupResult.Size, SourceHost: m.backupResult.SourceHost, SourcePort: m.backupResult.SourcePort}
 	return m, func() (msg tea.Msg) {
 		defer func() {
 			if recover() != nil {
@@ -146,6 +146,9 @@ func boundedRecoveryCode(recovery installation.PM2Recovery, err error) string {
 	if recovery.Code == migration.DispositionManualRecoveryCode {
 		return recovery.Code
 	}
+	if recovery.Code == migration.LegacyPostgreSQLNotReadyCode {
+		return recovery.Code
+	}
 	if recovery.Code == migration.DispositionRecoveryUnprovenCode {
 		return recovery.Code
 	}
@@ -172,6 +175,9 @@ func (m Model) manualRecoverySteps() string {
 	}
 	if m.containerDisposition == migration.DispositionStop {
 		steps.WriteString("sudo docker start " + migration.LegacyPostgreSQLMasterName + "\n")
+		if host := m.backupResult.SourceHost; host != "" {
+			fmt.Fprintf(&steps, "Wait until this says it is accepting connections:\nsudo docker run --rm --network host %s \\\n  pg_isready -h %s -p %d\n", migration.PostgreSQLClientImage, host, m.backupResult.SourcePort)
+		}
 	}
 	if len(m.recoveryTargets) > 0 {
 		steps.WriteString("sudo pm2 start")
@@ -230,7 +236,7 @@ func (m Model) migrationQuiescenceView() string {
 }
 
 func (m Model) migrationRecoveryView() string {
-	return m.deps.Theme.TextMuted.Render("Completing bounded legacy PM2 recovery. Do not close the installer.\n")
+	return m.deps.Theme.TextMuted.Render("Completing the legacy recovery: PM2 starts once the old PostgreSQL accepts connections (up to " + migration.LegacyPostgreSQLReadyLimit.String() + "). Do not close the installer.\n")
 }
 
 func (m Model) migrationTerminalView() string {
@@ -248,12 +254,16 @@ func (m Model) migrationTerminalView() string {
 		fmt.Fprintf(&message, "Original failure: stage=%s code=%s outcome=%s rollback=%s\n", restoreStageName(r.FailedStage), r.Code, restoreOutcomeName(r.Outcome), rollbackName(r.Rollback))
 	}
 	message.WriteString("Recovery status: " + m.migrationRecoveryCode + "\n")
+	if m.migrationRecoveryCode == migration.LegacyPostgreSQLNotReadyCode {
+		fmt.Fprintf(&message, "The old PostgreSQL did not accept connections at %s:%d (limit %s), so the old application was not started.\n", m.backupResult.SourceHost, m.backupResult.SourcePort, migration.LegacyPostgreSQLReadyLimit)
+	}
 	if m.recoveryRan {
 		message.WriteString(m.manualRecoverySteps())
 	}
 	var stopped stoppedLegacyError
-	if m.originalFailure != nil && errors.As(m.originalFailure.Err, &stopped) {
-		message.WriteString("\n" + stopped.Error() + "\n\n")
+	var images imagesUnavailableError
+	if m.originalFailure != nil && (errors.As(m.originalFailure.Err, &stopped) || errors.As(m.originalFailure.Err, &images)) {
+		message.WriteString("\n" + m.originalFailure.Err.Error() + "\n\n")
 	}
 	if m.deps.LogPath != "" {
 		message.WriteString("Log: " + m.deps.LogPath + "\n")

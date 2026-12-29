@@ -77,7 +77,7 @@ func (v PostgreSQLArchiveValidator) Validate(ctx context.Context, stagedPath str
 			string(PostgreSQLClientImage), "pg_restore", "--list", ContainerDumpPath,
 		}, Timeout: timeout},
 	}
-	var listing boundedListing
+	var listing listingScan
 	result := v.Executor.Run(ctx, run.Spec, &listing)
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), run.CleanupSpec().Timeout)
 	defer cancel()
@@ -114,27 +114,45 @@ func safeStagedDump(path string) bool {
 	return err == nil && info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 && info.Size() > 0
 }
 
-type boundedListing struct{ bytes.Buffer }
+// A listing grows with the schema, so only the line being read is kept.
+const listingLineLimit = 4 << 10
 
-func (b *boundedListing) Write(p []byte) (int, error) {
-	const limit = 64 << 10
-	if b.Len()+len(p) > limit {
-		return 0, io.ErrShortWrite
-	}
-	return b.Buffer.Write(p)
+// listingScan reads a pg_restore listing as it streams.
+type listingScan struct {
+	line          []byte
+	header, entry bool
 }
 
-func (b *boundedListing) valid() bool {
-	lines := strings.Split(b.String(), "\n")
-	header, entry := false, false
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "; Archive") {
-			header = true
+func (l *listingScan) Write(p []byte) (int, error) {
+	written := len(p)
+	for {
+		end := bytes.IndexByte(p, '\n')
+		if end < 0 {
+			l.keep(p)
+			return written, nil
 		}
-		if len(line) > 2 && line[0] >= '0' && line[0] <= '9' && strings.Contains(line, ";") {
-			entry = true
-		}
+		l.keep(p[:end])
+		l.inspect()
+		l.line, p = l.line[:0], p[end+1:]
 	}
-	return header && entry
+}
+
+// keep holds the start of a line: the header and an entry are recognised there.
+func (l *listingScan) keep(part []byte) {
+	l.line = append(l.line, part[:min(len(part), listingLineLimit-len(l.line))]...)
+}
+
+func (l *listingScan) inspect() {
+	line := bytes.TrimSpace(l.line)
+	if bytes.HasPrefix(line, []byte("; Archive")) {
+		l.header = true
+	}
+	if len(line) > 2 && line[0] >= '0' && line[0] <= '9' && bytes.IndexByte(line, ';') >= 0 {
+		l.entry = true
+	}
+}
+
+func (l *listingScan) valid() bool {
+	l.inspect()
+	return l.header && l.entry
 }

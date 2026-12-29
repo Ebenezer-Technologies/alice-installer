@@ -75,8 +75,13 @@ func TestMigrationRequiresConfirmationBeforeRun(t *testing.T) {
 	}
 	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	m = updated.(Model)
-	if m.state != StateBackupRunning || cmd == nil || action.runCalls != 0 {
+	if m.state != StateMigrationImages || cmd == nil || action.runCalls != 0 {
 		t.Fatalf("confirmation state/cmd/run = %v/%v/%d", m.state, cmd, action.runCalls)
+	}
+	updated, cmd = m.Update(cmd().(tea.BatchMsg)[0]())
+	m = updated.(Model)
+	if m.state != StateBackupRunning || cmd == nil || action.runCalls != 0 {
+		t.Fatalf("after the images state/cmd/run = %v/%v/%d", m.state, cmd, action.runCalls)
 	}
 	batch, ok := cmd().(tea.BatchMsg)
 	if !ok || len(batch) == 0 {

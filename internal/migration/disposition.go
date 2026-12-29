@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -32,9 +33,37 @@ type ContainerDispositionResult struct {
 type LegacyContainerController interface {
 	Apply(context.Context, string, ContainerDisposition) (ContainerDispositionResult, error)
 	Recover(context.Context, string, ContainerDisposition) (ContainerDispositionResult, error)
+	WaitAccepting(context.Context, string, int) error
 }
 
-type DockerLegacyContainerController struct{ Executor BinaryExecutor }
+// WaitAccepting returns once PostgreSQL accepts connections over TCP at
+// host:port, or when ctx ends.
+func (c DockerLegacyContainerController) WaitAccepting(ctx context.Context, host string, port int) error {
+	if c.Executor == nil || host == "" || port < 1 || port > 65535 {
+		return ErrProcessPrecondition
+	}
+	interval := c.PollInterval
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	spec := ProcessSpec{Name: "docker", Args: []string{"run", "--rm", "--pull=never", "--network", "host", string(PostgreSQLClientImage),
+		"pg_isready", "--host=" + host, fmt.Sprintf("--port=%d", port), "--timeout=3"}, Timeout: 30 * time.Second}
+	for {
+		if c.Executor.Run(ctx, spec, io.Discard).Outcome == ProcessSucceeded {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(interval):
+		}
+	}
+}
+
+type DockerLegacyContainerController struct {
+	Executor     BinaryExecutor
+	PollInterval time.Duration
+}
 
 func (c DockerLegacyContainerController) Apply(ctx context.Context, id string, disposition ContainerDisposition) (ContainerDispositionResult, error) {
 	if !fullContainerID.MatchString(id) || c.Executor == nil || disposition > DispositionRemove {

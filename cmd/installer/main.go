@@ -358,6 +358,7 @@ func buildDependencies(_ context.Context, f flags, interactive bool) tui.Depende
 				Executor:  migrationDocker,
 				Transport: migration.CredentialTransport{},
 				Validator: migration.PostgreSQLArchiveValidator{Executor: migrationDocker, Timeout: 30 * time.Minute},
+				Space:     migration.DatabaseSpaceCheck{Executor: migrationDocker},
 				GOOS:      runtime.GOOS,
 				Timeout:   30 * time.Minute,
 			}

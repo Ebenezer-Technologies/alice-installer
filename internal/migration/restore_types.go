@@ -45,6 +45,9 @@ const (
 type BackupRef struct {
 	DumpPath, ManifestPath, SHA256 string
 	Size                           int64
+	// SourceHost and SourcePort are where the legacy PostgreSQL answers.
+	SourceHost string
+	SourcePort int
 }
 type BackupEvidence struct {
 	DumpPath, ManifestPath, SHA256 string

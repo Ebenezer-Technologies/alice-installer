@@ -110,10 +110,11 @@ const (
 	BackupFailurePublication
 	BackupFailureSudoDockerPermission
 	BackupFailureLegacyContainerStopped
+	BackupFailureDiskSpace
 )
 
 func (c BackupFailureCode) String() string {
-	codes := [...]string{"", "backup-precondition", "backup-engine-unavailable", "backup-resolved-config-invalid", "backup-legacy-container-invalid", "backup-legacy-container-image-untrusted", "backup-legacy-container-identity-mismatch", "backup-legacy-container-endpoint-mismatch", "backup-legacy-container-unsafe", "backup-legacy-container-ambiguous", "backup-cancelled", "backup-destination", "backup-credentials", "backup-helper-precondition", "backup-dump-timeout", "backup-dump", "backup-helper-cleanup", "backup-staged-sync", "backup-staged-close", "backup-staged-empty", "backup-archive-validation", "backup-publication", "backup-sudo-docker-permission", "backup-legacy-container-stopped"}
+	codes := [...]string{"", "backup-precondition", "backup-engine-unavailable", "backup-resolved-config-invalid", "backup-legacy-container-invalid", "backup-legacy-container-image-untrusted", "backup-legacy-container-identity-mismatch", "backup-legacy-container-endpoint-mismatch", "backup-legacy-container-unsafe", "backup-legacy-container-ambiguous", "backup-cancelled", "backup-destination", "backup-credentials", "backup-helper-precondition", "backup-dump-timeout", "backup-dump", "backup-helper-cleanup", "backup-staged-sync", "backup-staged-close", "backup-staged-empty", "backup-archive-validation", "backup-publication", "backup-sudo-docker-permission", "backup-legacy-container-stopped", "backup-disk-space"}
 	if int(c) >= len(codes) || c == BackupFailureNone {
 		return "backup-failed"
 	}
@@ -134,6 +135,7 @@ const (
 	BackupRemediationStorage
 	BackupRemediationArchive
 	BackupRemediationRestartLegacyContainer
+	BackupRemediationFreeSpace
 )
 
 func (r BackupRemediation) String() string {
@@ -149,6 +151,7 @@ func (r BackupRemediation) String() string {
 		"Verify destination storage health and free space, then retry.",
 		"Verify the pinned PostgreSQL helper image and retry; do not continue migration.",
 		"Restart and verify the legacy PostgreSQL master, then retry the backup; the installer will not start it automatically.",
+		"Free the disk space listed here, then run the installer again.",
 	}
 	if int(r) >= len(hints) {
 		return hints[0]
@@ -212,6 +215,10 @@ func cloneSources(sources map[string]ValueSource) map[string]ValueSource {
 }
 
 type BackupResult struct {
+	// Detail says what the operator has to change; it never holds command output.
+	Detail       string
+	SourceHost   string
+	SourcePort   int
 	Outcome      BackupOutcome
 	DumpPath     string
 	ManifestPath string
@@ -288,6 +295,7 @@ type BackupAction struct {
 	Executor  BinaryExecutor
 	Transport CredentialTransport
 	Validator ArchiveValidator
+	Space     BackupSpaceChecker
 	GOOS      string
 	Timeout   time.Duration
 }
@@ -391,6 +399,17 @@ func (a BackupAction) RunWithProgress(ctx context.Context, plan BackupPlan, prog
 		return backupFailure(BackupPreconditionFailed, stages, BackupStageCredentials, BackupFailureCredentials, BackupRemediationCredentials)
 	}
 	stages[BackupStageCredentials].Status = BackupStagePassed
+	if a.Space != nil {
+		if err := a.Space.Check(ctx, plan.config, credential, plan.destination.Directory()); err != nil {
+			_ = credential.Cleanup()
+			if ctx.Err() != nil {
+				return backupFailure(BackupCancelled, stages, BackupStageDestination, BackupFailureCancelled, BackupRemediationRetry)
+			}
+			refused := backupFailure(BackupPreconditionFailed, stages, BackupStageDestination, BackupFailureDiskSpace, BackupRemediationFreeSpace)
+			refused.Detail = err.Error()
+			return refused
+		}
+	}
 	run, err := BuildHelperDump(HelperDumpRequest{GOOS: plan.goos, Container: plan.container, Config: plan.config, Credential: credential, Timeout: plan.timeout})
 	if err != nil {
 		_ = credential.Cleanup()
@@ -448,7 +467,7 @@ func (a BackupAction) RunWithProgress(ctx context.Context, plan BackupPlan, prog
 	}
 	stages[BackupStagePublication].Status = BackupStagePassed
 	keep = true
-	return BackupResult{Outcome: BackupValidated, DumpPath: publication.DumpPath, ManifestPath: publication.ManifestPath, SHA256: publication.SHA256, Size: publication.Size, Stages: stages}
+	return BackupResult{Outcome: BackupValidated, SourceHost: plan.config.Host, SourcePort: plan.config.Port, DumpPath: publication.DumpPath, ManifestPath: publication.ManifestPath, SHA256: publication.SHA256, Size: publication.Size, Stages: stages}
 }
 
 func emitBackupProgress(progress func(BackupProgressStage), stage BackupProgressStage) {

@@ -3,6 +3,7 @@ package migration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/jcaltamar/alice-installer/internal/installation"
 	"strings"
 	"testing"
@@ -90,7 +91,7 @@ func TestCompleteFailureGivesPM2IndependentRecoveryBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	recovery, err := coordinator.CompleteFailure(lease)
-	if err == nil || !recovery.Verified || quiescer.recoverCalls != 1 {
+	if err != nil || !recovery.Verified || quiescer.recoverCalls != 1 {
 		t.Fatalf("recovery = %#v, calls = %d, err = %v", recovery, quiescer.recoverCalls, err)
 	}
 }
@@ -126,6 +127,14 @@ type handoffContainer struct {
 	recoveryResult ContainerDispositionResult
 	recoveryErr    error
 	consumeContext bool
+	waitErr        error
+}
+
+func (c *handoffContainer) WaitAccepting(_ context.Context, host string, port int) error {
+	if c.events != nil {
+		*c.events = append(*c.events, fmt.Sprintf("wait %s:%d", host, port))
+	}
+	return c.waitErr
 }
 
 func (c *handoffContainer) Apply(_ context.Context, _ string, disposition ContainerDisposition) (ContainerDispositionResult, error) {
@@ -147,7 +156,7 @@ func (c *handoffContainer) Recover(ctx context.Context, _ string, disposition Co
 	}
 	if c.consumeContext {
 		<-ctx.Done()
-		return ContainerDispositionResult{Code: DispositionRecoveryUnprovenCode}, errors.New("container recovery timed out")
+		return ContainerDispositionResult{Code: DispositionRestartedCode, Verified: true}, nil
 	}
 	if disposition == DispositionRemove {
 		return ContainerDispositionResult{Code: DispositionManualRecoveryCode}, nil
@@ -191,7 +200,12 @@ func TestBeginRecoversPartiallyRemovedContainerBeforePM2(t *testing.T) {
 			container := &handoffContainer{events: &events, applyResult: ContainerDispositionResult{Code: DispositionStoppedCode, Verified: true}, applyErr: errors.New("rm failed"), recoveryResult: ContainerDispositionResult{Code: tt.recoveryCode, Verified: tt.recoveryErr == nil}, recoveryErr: tt.recoveryErr}
 			coordinator := PreInstallMigrationCoordinator{Legacy: &handoffBackup{events: &events}, PM2: &handoffQuiescer{events: &events, stopped: acknowledgedQuiescence()}, Container: container}
 			lease, err := coordinator.Begin(context.Background(), BackupRef{}, strings.Repeat("d", 64), DispositionRemove)
-			if lease != nil || err == nil || strings.Join(events, ",") != "backup,quiesce,remove,container-recover,pm2-recover" {
+			// An unproven restart leaves PM2 stopped and a lease for the recovery.
+			want := "backup,quiesce,remove,container-recover,wait :0,pm2-recover"
+			if tt.recoveryErr != nil {
+				want = "backup,quiesce,remove,container-recover"
+			}
+			if (lease != nil) != (tt.recoveryErr != nil) || err == nil || strings.Join(events, ",") != want {
 				t.Fatalf("lease/events/error = %#v/%q/%v", lease, strings.Join(events, ","), err)
 			}
 			if tt.recoveryErr != nil && !strings.Contains(err.Error(), DispositionRecoveryUnprovenCode) {

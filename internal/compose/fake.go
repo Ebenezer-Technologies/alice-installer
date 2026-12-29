@@ -40,6 +40,8 @@ type FakeComposeRunner struct {
 	StopServiceCalls  []Call
 	StartServiceCalls []Call
 
+	Missing []string
+
 	CallOrder []string
 }
 
@@ -110,6 +112,12 @@ func (f *FakeComposeRunner) StartService(_ context.Context, files []string, envF
 func (f *FakeComposeRunner) StopNewStack(context.Context, []string, string) error {
 	f.CallOrder = append(f.CallOrder, "stop-new-stack")
 	return nil
+}
+
+// MissingImages returns Missing.
+func (f *FakeComposeRunner) MissingImages(_ context.Context, _ []string, _ string, services []string) ([]string, error) {
+	f.CallOrder = append(f.CallOrder, "check-images")
+	return f.Missing, nil
 }
 
 // HealthStatus returns Healths, HealthErr.

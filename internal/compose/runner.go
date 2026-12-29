@@ -99,6 +99,7 @@ type ComposeRunner interface {
 	LegacyServicePorts(ctx context.Context) (map[int]string, error)
 	StoppedLegacyServices(ctx context.Context) ([]string, error)
 	StopNewStack(ctx context.Context, files []string, envFile string) error
+	MissingImages(ctx context.Context, files []string, envFile string, services []string) ([]string, error)
 	LegacyElsewhere(ctx context.Context, files []string, envFile string) (kept, rest []string, err error)
 }
 type legacyContainerRow struct {
@@ -568,6 +569,31 @@ func (c *CLICompose) StopNewStack(ctx context.Context, files []string, envFile s
 		return fmt.Errorf("docker compose stop failed: %w", err)
 	}
 	return nil
+}
+
+// MissingImages names the images of the services that are not available locally.
+func (c *CLICompose) MissingImages(ctx context.Context, files []string, envFile string, services []string) ([]string, error) {
+	stdout, _, err := c.runner.Run(ctx, "docker", baseArgs(files, envFile, "config", "--format", "json")...)
+	if err != nil {
+		return nil, fmt.Errorf("docker compose config failed: %w", err)
+	}
+	var project struct {
+		Services map[string]struct{ Image string }
+	}
+	if json.Unmarshal(stdout, &project) != nil {
+		return nil, fmt.Errorf("docker compose config returned malformed output")
+	}
+	var missing []string
+	for _, service := range services {
+		image := project.Services[service].Image
+		if image == "" {
+			return nil, fmt.Errorf("docker compose config names no image for %s", service)
+		}
+		if _, _, err := c.runner.Run(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", image); err != nil {
+			missing = append(missing, image)
+		}
+	}
+	return missing, nil
 }
 
 // Down runs `docker compose down` (one-shot).

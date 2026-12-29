@@ -182,7 +182,7 @@ func TestPostgreSQLArchiveValidatorFailsClosedOnCancellationOverflowAndCleanupFa
 		executor *validationFakeExecutor
 	}{
 		{name: "cancelled", ctx: cancelledValidationContext(), executor: &validationFakeExecutor{}},
-		{name: "oversized listing", ctx: context.Background(), executor: &validationFakeExecutor{listing: strings.Repeat("x", 64<<10+1)}},
+		{name: "large listing without entries", ctx: context.Background(), executor: &validationFakeExecutor{listing: strings.Repeat("x", 64<<10+1)}},
 		{name: "cleanup failure", ctx: context.Background(), executor: &validationFakeExecutor{listing: "; Archive created\n1; 0 0 TABLE public alice\n", cleanup: ProcessResult{Outcome: ProcessFailed}}},
 	}
 	for _, tt := range tests {
