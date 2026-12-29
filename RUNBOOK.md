@@ -231,7 +231,11 @@ sudo docker compose config -q
 sudo docker compose up -d
 ```
 
-On a GPU server run `alice-installer update` instead of the second command: it adds the GPU overlay (and also pulls new images). The services stop for a moment, the old logs are deleted with the old containers, and the data in the volumes is kept.
+On a GPU server run `alice-installer update` instead of the second command: it adds the GPU overlay (and also pulls new images).
+
+On a migrated client that kept the old Redis and RTSP, also use `alice-installer update`: `docker compose up -d` fails with a name conflict (exit 1) and applies no limits, while the services keep running. `update` leaves out Redis and RTSP, so their logs have no limit until their old project creates them again.
+
+The services stop for a moment, the old logs are deleted with the old containers, and the data in the volumes is kept.
 
 ### In-place service restart (no image refresh)
 
