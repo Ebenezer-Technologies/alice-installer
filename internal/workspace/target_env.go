@@ -92,7 +92,7 @@ func parseTargetEnv(data []byte) (TargetDatabaseConfig, error) {
 			continue
 		}
 		key, value, ok := strings.Cut(line, "=")
-		if !ok || strings.Contains(value, "=") || strings.TrimSpace(key) != key || key == "" || strings.HasPrefix(key, "export ") {
+		if !ok || strings.TrimSpace(key) != key || key == "" || strings.HasPrefix(key, "export ") {
 			return TargetDatabaseConfig{}, targetEnvError("target-env-malformed")
 		}
 		if !allowed[key] {

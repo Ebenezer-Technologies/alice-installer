@@ -98,6 +98,7 @@ type ComposeRunner interface {
 	HealthStatus(ctx context.Context, files []string, envFile string) ([]ServiceHealth, error)
 	LegacyServicePorts(ctx context.Context) (map[int]string, error)
 	StoppedLegacyServices(ctx context.Context) ([]string, error)
+	StopNewStack(ctx context.Context, files []string, envFile string) error
 	LegacyElsewhere(ctx context.Context, files []string, envFile string) (kept, rest []string, err error)
 }
 type legacyContainerRow struct {
@@ -555,6 +556,16 @@ func (c *CLICompose) StartService(ctx context.Context, files []string, envFile, 
 	_, _, err := c.runner.Run(ctx, "docker", baseArgs(files, envFile, "start", BackendService)...)
 	if err != nil {
 		return fmt.Errorf("docker compose backend start failed: %w", err)
+	}
+	return nil
+}
+
+// StopNewStack stops the services that hold the ports of a legacy deployment.
+// It removes no container and no volume.
+func (c *CLICompose) StopNewStack(ctx context.Context, files []string, envFile string) error {
+	_, _, err := c.runner.Run(ctx, "docker", baseArgs(files, envFile, "stop", BackendService, WebsocketService, WebService, PostgreSQLService)...)
+	if err != nil {
+		return fmt.Errorf("docker compose stop failed: %w", err)
 	}
 	return nil
 }

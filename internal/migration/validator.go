@@ -12,23 +12,50 @@ import (
 	"time"
 )
 
-const ContainerDumpPath = "/run/alice-installer/dump"
+const (
+	ContainerDumpPath = "/run/alice-installer/dump"
+	// No pg_dump custom archive is this small: header plus session entries exceed it.
+	minimumArchiveBytes = 256
+)
 
-var ErrArchiveValidation = errors.New("backup archive validation failed")
+var (
+	ErrArchiveValidation = errors.New("backup archive validation failed")
+	ErrClientImage       = errors.New("PostgreSQL client image unavailable")
+)
 
 // ArchiveValidator validates a staged custom archive without permitting a database connection.
 type ArchiveValidator interface {
 	Validate(context.Context, string) error
 }
 
-// PG11ArchiveValidator runs the pinned PostgreSQL 11 pg_restore client in an
-// ephemeral helper container. It mounts only the staged dump read-only.
-type PG11ArchiveValidator struct {
+// PostgreSQLArchiveValidator lists an archive with the same client image that
+// dumps the target and restores, so it reads the PostgreSQL 11 and 16 formats.
+// It mounts only the staged dump read-only in an ephemeral helper container.
+type PostgreSQLArchiveValidator struct {
 	Executor BinaryExecutor
 	Timeout  time.Duration
 }
 
-func (v PG11ArchiveValidator) Validate(ctx context.Context, stagedPath string) error {
+// Prepare gets the client image, pulling it if needed, and proves that it runs.
+func (v PostgreSQLArchiveValidator) Prepare(ctx context.Context) error {
+	if v.Executor == nil {
+		return ErrClientImage
+	}
+	run := func(stdout io.Writer, args ...string) bool {
+		return v.Executor.Run(ctx, ProcessSpec{Name: "docker", Args: args, Timeout: v.Timeout}, stdout).Outcome == ProcessSucceeded
+	}
+	image := string(PostgreSQLClientImage)
+	if !run(io.Discard, "image", "inspect", "--format", "{{.Id}}", image) && !run(io.Discard, "pull", "--quiet", image) {
+		return ErrClientImage
+	}
+	var version boundedOutput
+	if !run(&version, "run", "--rm", "--pull=never", "--network", "none", image, "pg_restore", "--version") || !strings.HasPrefix(version.buffer.String(), "pg_restore (PostgreSQL) 16.") {
+		return ErrClientImage
+	}
+	return nil
+}
+
+func (v PostgreSQLArchiveValidator) Validate(ctx context.Context, stagedPath string) error {
 	uid, gid, ok := stagedDumpOwner(stagedPath)
 	if ctx.Err() != nil || v.Executor == nil || !ok || !safeOwnedStagedDump(stagedPath, uid, gid) {
 		return ErrArchiveValidation
@@ -47,7 +74,7 @@ func (v PG11ArchiveValidator) Validate(ctx context.Context, stagedPath string) e
 			"run", "--rm", "--pull=never", "--name", "alice-pg11-validate-" + name,
 			"--mount", "type=bind,src=" + stagedPath + ",dst=" + ContainerDumpPath + ",readonly",
 			"--user", fmt.Sprintf("%d:%d", uid, gid),
-			string(PostgreSQL11Image), "pg_restore", "--list", ContainerDumpPath,
+			string(PostgreSQLClientImage), "pg_restore", "--list", ContainerDumpPath,
 		}, Timeout: timeout},
 	}
 	var listing boundedListing
@@ -65,7 +92,7 @@ func stagedDumpOwner(path string) (int, int, bool) {
 		return 0, 0, false
 	}
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm() != 0o600 || info.Size() <= 0 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm() != 0o600 || info.Size() < minimumArchiveBytes {
 		return 0, 0, false
 	}
 	return numericOwner(info)

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -27,8 +29,9 @@ type MigrationQuiescenceCompletedMsg struct {
 }
 
 type MigrationRecoveryCompletedMsg struct {
-	Recovery installation.PM2Recovery
-	Err      error
+	Recovery     installation.PM2Recovery
+	Err          error
+	StackStopErr error
 }
 
 type MigrationSuccessCompletedMsg struct {
@@ -103,14 +106,23 @@ func (m Model) beginAuthorizedMigrationRecovery() (Model, tea.Cmd) {
 	m.state = StateMigrationRecovery
 	m.log(runlog.Event{Event: "recovery-start", Stage: "recovery", Status: "started"})
 	handoff, lease := m.deps.MigrationHandoff, m.migrationLease
+	runner, files, envFile := m.deps.Compose, m.composeFiles, m.envPath
+	m.recoveryRan, m.recoveryTargets = true, lease.PM2Targets()
 	return m, func() (msg tea.Msg) {
 		defer func() {
 			if recover() != nil {
 				msg = MigrationRecoveryCompletedMsg{Err: errors.New("migration recovery failed")}
 			}
 		}()
+		// The new stack holds the ports the old system needs to start again.
+		var stopErr error
+		if len(files) > 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			stopErr = runner.StopNewStack(ctx, files, envFile)
+			cancel()
+		}
 		recovery, err := handoff.CompleteFailure(lease)
-		return MigrationRecoveryCompletedMsg{Recovery: recovery, Err: err}
+		return MigrationRecoveryCompletedMsg{Recovery: recovery, Err: err, StackStopErr: stopErr}
 	}
 }
 
@@ -144,6 +156,34 @@ func boundedRecoveryCode(recovery installation.PM2Recovery, err error) string {
 		return recovery.Code
 	}
 	return "pm2-recovery-unproven"
+}
+
+// manualRecoverySteps are the commands that bring the legacy system back; the
+// RUNBOOK lists the same ones.
+func (m Model) manualRecoverySteps() string {
+	var steps strings.Builder
+	if m.newStackStopFailed {
+		steps.WriteString("The new services could not be stopped and may still hold the old ports.\n")
+	}
+	steps.WriteString("If the old system does not answer, start it by hand:\n")
+	if len(m.composeFiles) > 0 {
+		steps.WriteString("sudo docker stop alice_backend alice_websocket alice_web alice_postgresql-master\n")
+		steps.WriteString("sudo docker update --restart=no alice_backend alice_web alice_postgresql-master\n")
+	}
+	if m.containerDisposition == migration.DispositionStop {
+		steps.WriteString("sudo docker start " + migration.LegacyPostgreSQLMasterName + "\n")
+	}
+	if len(m.recoveryTargets) > 0 {
+		steps.WriteString("sudo pm2 start")
+		for _, target := range m.recoveryTargets {
+			fmt.Fprintf(&steps, " %d", target.PMID)
+		}
+		steps.WriteString("\n")
+	}
+	if dump := m.backupResult.DumpPath; dump != "" {
+		fmt.Fprintf(&steps, "Do not delete the backups in %s/. Legacy database: %s\n", filepath.Dir(dump), dump)
+	}
+	return steps.String()
 }
 
 // stoppedLegacyError lists legacy services whose stopped container holds the name.
@@ -204,7 +244,13 @@ func (m Model) migrationTerminalView() string {
 		}
 		message.WriteString("Original failure: stage=" + m.originalFailure.Stage + " code=" + code + "\n")
 	}
+	if r := m.restoreResult; r.Outcome != migration.RestoreSucceeded {
+		fmt.Fprintf(&message, "Original failure: stage=%s code=%s outcome=%s rollback=%s\n", restoreStageName(r.FailedStage), r.Code, restoreOutcomeName(r.Outcome), rollbackName(r.Rollback))
+	}
 	message.WriteString("Recovery status: " + m.migrationRecoveryCode + "\n")
+	if m.recoveryRan {
+		message.WriteString(m.manualRecoverySteps())
+	}
 	var stopped stoppedLegacyError
 	if m.originalFailure != nil && errors.As(m.originalFailure.Err, &stopped) {
 		message.WriteString("\n" + stopped.Error() + "\n\n")

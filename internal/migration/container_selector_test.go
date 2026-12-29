@@ -12,7 +12,7 @@ import (
 func TestDiscoverContainerFailsClosed(t *testing.T) {
 	config := ResolvedConfig{Host: "postgres", Port: 5432, Database: "alice", Username: "guardian"}
 	fullID := strings.Repeat("a", 64)
-	base := ContainerDetails{ID: fullID, Name: legacyPostgreSQLMasterName, Image: "bitnami/postgresql:11-debian-10", State: ContainerRunning, Health: HealthNone, NetworkMode: "bridge", DatabaseNames: []string{"alice"}, Usernames: []string{"guardian"}, Endpoints: []ContainerEndpoint{{Host: "postgres", Port: 5432, ContainerLocal: true}}, MountKinds: []string{"bitnami-postgresql-data"}, Labels: SafeContainerLabels{ComposeProject: "postgres", ComposeService: "postgresql-master"}}
+	base := ContainerDetails{ID: fullID, Name: LegacyPostgreSQLMasterName, Image: "bitnami/postgresql:11-debian-10", State: ContainerRunning, Health: HealthNone, NetworkMode: "bridge", DatabaseNames: []string{"alice"}, Usernames: []string{"guardian"}, Endpoints: []ContainerEndpoint{{Host: "postgres", Port: 5432, ContainerLocal: true}}, MountKinds: []string{"bitnami-postgresql-data"}, Labels: SafeContainerLabels{ComposeProject: "postgres", ComposeService: "postgresql-master"}}
 
 	for _, tt := range []struct {
 		name       string
@@ -90,7 +90,7 @@ func TestCanonicalPostgreSQL11ImageAcceptsOnlyTrustedDockerHubSpellings(t *testi
 func TestDiscoverContainerCollectsOnlySufficientlyCorroboratedCandidates(t *testing.T) {
 	config := ResolvedConfig{Host: "postgres", Port: 5432, Database: "alice", Username: "guardian"}
 	validID, unrelatedID := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	valid := ContainerDetails{ID: validID, Name: legacyPostgreSQLMasterName, Image: string(PostgreSQL11Image), State: ContainerRunning, Health: HealthNone, DatabaseNames: []string{"alice"}, Usernames: []string{"guardian"}, Endpoints: []ContainerEndpoint{{Host: "postgres", Port: 5432, ContainerLocal: true}}, MountKinds: []string{"bitnami-postgresql-data"}}
+	valid := ContainerDetails{ID: validID, Name: LegacyPostgreSQLMasterName, Image: string(PostgreSQL11Image), State: ContainerRunning, Health: HealthNone, DatabaseNames: []string{"alice"}, Usernames: []string{"guardian"}, Endpoints: []ContainerEndpoint{{Host: "postgres", Port: 5432, ContainerLocal: true}}, MountKinds: []string{"bitnami-postgresql-data"}}
 
 	for _, tt := range []struct {
 		name       string
@@ -150,7 +150,7 @@ func TestDiscoverContainerReportsStoppedProductionMasterWithoutUsingUnrelatedCan
 		details: map[string]ContainerDetails{
 			tecnoparkingID: {ID: tecnoparkingID, Name: "tecnoparking_postgresql_1", Image: image, State: ContainerRunning, Health: HealthHealthy, DatabaseNames: []string{"tecnoparking"}, Usernames: []string{"postgres"}, PublishedPorts: []PublishedPortBinding{{HostIP: "0.0.0.0", HostPort: 5435, ContainerPort: 5432}}, MountKinds: []string{"bitnami-postgresql-data"}},
 			slaveID:        {ID: slaveID, Name: "postgres_postgresql-slave_1", Image: image, State: ContainerRunning, Health: HealthHealthy, DatabaseNames: []string{"alice_guardian"}, Usernames: []string{"postgres"}, Endpoints: []ContainerEndpoint{{Host: "postgresql-slave", Port: 5432, ContainerLocal: true}}, MountKinds: []string{"bitnami-postgresql-data"}, Labels: SafeContainerLabels{ComposeProject: "postgres", ComposeService: "postgresql-slave"}},
-			masterID:       {ID: masterID, Name: legacyPostgreSQLMasterName, Image: image, State: ContainerStopped, Health: HealthNone, DatabaseNames: []string{"alice_guardian"}, Usernames: []string{"postgres"}, PublishedPorts: []PublishedPortBinding{{HostIP: "0.0.0.0", HostPort: 5435, ContainerPort: 5432}}, MountKinds: []string{"bitnami-postgresql-data"}, Labels: SafeContainerLabels{ComposeProject: "postgres", ComposeService: "postgresql-master"}},
+			masterID:       {ID: masterID, Name: LegacyPostgreSQLMasterName, Image: image, State: ContainerStopped, Health: HealthNone, DatabaseNames: []string{"alice_guardian"}, Usernames: []string{"postgres"}, PublishedPorts: []PublishedPortBinding{{HostIP: "0.0.0.0", HostPort: 5435, ContainerPort: 5432}}, MountKinds: []string{"bitnami-postgresql-data"}, Labels: SafeContainerLabels{ComposeProject: "postgres", ComposeService: "postgresql-master"}},
 		},
 	}
 
@@ -162,7 +162,7 @@ func TestDiscoverContainerReportsStoppedProductionMasterWithoutUsingUnrelatedCan
 
 func TestDiscoverContainerSupportsStrictEndpointModes(t *testing.T) {
 	id := strings.Repeat("a", 64)
-	base := ContainerDetails{ID: id, Name: legacyPostgreSQLMasterName, Image: string(PostgreSQL11Image), State: ContainerRunning, Health: HealthHealthy, DatabaseNames: []string{"alice"}, Usernames: []string{"guardian"}, MountKinds: []string{"bitnami-postgresql-data"}}
+	base := ContainerDetails{ID: id, Name: LegacyPostgreSQLMasterName, Image: string(PostgreSQL11Image), State: ContainerRunning, Health: HealthHealthy, DatabaseNames: []string{"alice"}, Usernames: []string{"guardian"}, MountKinds: []string{"bitnami-postgresql-data"}}
 	binding := func(hostIP string, hostPort, containerPort int) []PublishedPortBinding {
 		return []PublishedPortBinding{{HostIP: hostIP, HostPort: hostPort, ContainerPort: containerPort}}
 	}
@@ -232,7 +232,7 @@ func TestDiscoverContainerRejectsAmbiguousPublishedEndpoint(t *testing.T) {
 	id1, id2 := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	config := ResolvedConfig{Host: "127.0.0.1", Port: 5435, Database: "alice", Username: "guardian"}
 	details := func(id string) ContainerDetails {
-		return ContainerDetails{ID: id, Name: legacyPostgreSQLMasterName, Image: string(PostgreSQL11Image), State: ContainerRunning, Health: HealthNone, DatabaseNames: []string{"alice"}, Usernames: []string{"guardian"}, PublishedPorts: []PublishedPortBinding{{HostIP: "0.0.0.0", HostPort: 5435, ContainerPort: 5432}}, Labels: SafeContainerLabels{ComposeProject: "postgres", ComposeService: "postgresql-master"}}
+		return ContainerDetails{ID: id, Name: LegacyPostgreSQLMasterName, Image: string(PostgreSQL11Image), State: ContainerRunning, Health: HealthNone, DatabaseNames: []string{"alice"}, Usernames: []string{"guardian"}, PublishedPorts: []PublishedPortBinding{{HostIP: "0.0.0.0", HostPort: 5435, ContainerPort: 5432}}, Labels: SafeContainerLabels{ComposeProject: "postgres", ComposeService: "postgresql-master"}}
 	}
 	_, err := DiscoverContainer(context.Background(), &fakeInspector{candidates: []ContainerSummary{{ID: id1, Image: string(PostgreSQL11Image)}, {ID: id2, Image: string(PostgreSQL11Image)}}, details: map[string]ContainerDetails{id1: details(id1), id2: details(id2)}}, config)
 	if !errors.Is(err, ErrAmbiguousContainer) {
@@ -313,7 +313,7 @@ func TestDockerCLIInspectorParsesOnlyAllowlistedMetadata(t *testing.T) {
 		t.Fatalf("Candidates() = %#v, %v", candidates, err)
 	}
 	details, err := inspector.Inspect(context.Background(), id)
-	if err != nil || details.Name != legacyPostgreSQLMasterName || details.Health != HealthHealthy || len(details.DatabaseNames) != 1 || details.DatabaseNames[0] != "alice" || details.Labels.ComposeProject != "postgres" || details.Labels.ComposeService != "postgresql-master" || len(details.PublishedPorts) != 1 || details.PublishedPorts[0] != (PublishedPortBinding{HostIP: "127.0.0.1", HostPort: 5432, ContainerPort: 5432}) {
+	if err != nil || details.Name != LegacyPostgreSQLMasterName || details.Health != HealthHealthy || len(details.DatabaseNames) != 1 || details.DatabaseNames[0] != "alice" || details.Labels.ComposeProject != "postgres" || details.Labels.ComposeService != "postgresql-master" || len(details.PublishedPorts) != 1 || details.PublishedPorts[0] != (PublishedPortBinding{HostIP: "127.0.0.1", HostPort: 5432, ContainerPort: 5432}) {
 		t.Fatalf("Inspect() = %#v, %v", details, err)
 	}
 	assertNoDockerLeak(t, details, candidates, err)

@@ -250,6 +250,7 @@ Legacy restore is offered only after a confirmed interactive Migration selection
 
 ### Cutover contract
 
+0. While creating the legacy backup, before anything is stopped, the installer gets `postgres:16-alpine` (pulling it if it is missing) and checks that it runs. That one client lists both backups, dumps the target and restores. If it cannot be obtained, the migration ends with `backup-helper-precondition` and nothing is touched; on a host without registry access, load the image first (`sudo docker load`).
 1. Before preflight or any installation side effect, the installer revalidates the legacy backup and stops only a PM2 identity proven by canonical Linux process and socket evidence: `/opt/alice-guardian` on TCP `8080`, or `/opt/backend_alice_guardian` on TCP `9090` or `4550`. `pm2`, `ss`, and readable `/proc` identity metadata are required; missing, ambiguous, or changed evidence blocks migration.
 2. The existing deployment completes unchanged. The restore then performs one cancellable **60-second** wait before it stops only Compose service `backend`.
 3. Names are immutable: application `backend` / `alice_backend`; database `postgresql-master` / `alice_postgresql-master`. PostgreSQL stays running; the installer never uses whole-stack shutdown or PostgreSQL service control.
@@ -259,9 +260,22 @@ Legacy restore is offered only after a confirmed interactive Migration selection
 
 ### Partial cutover recovery
 
-Any failure after the drop/recreate boundary is a **partial cutover**, never an install success. The installer then starts an automatic rollback, but today it cannot finish with real Compose: it stops at the step that proves `backend` is stopped (`restore-rollback-stop`), because `compose ps` does not list a stopped container. Nothing is restored automatically: the database stays as the migration left it (migrated data, possibly incomplete), PostgreSQL keeps running, `backend` is not started again, and both backups remain available.
+Any failure after the drop/recreate boundary is a **partial cutover**, never an install success. The installer then starts an automatic rollback, but today it cannot finish with real Compose: it stops at the step that proves `backend` is stopped (`restore-rollback-stop`), because `compose ps` does not list a stopped container. Nothing is restored automatically: the database stays as the migration left it (migrated data, possibly incomplete), `backend` is not started again, and both backups remain available. The new services, PostgreSQL included, are then stopped as described below; their data stays in the volume.
 
-After a partial cutover, leave PostgreSQL running and keep `backend` stopped. On every install failure, restore failure, cancellation, terminal abandonment, or verification failure after PM2 quiescence, database rollback is attempted first when needed and the installer then attempts bounded recovery of exactly the acknowledged stopped PM2 identities. Preserve `/opt/alice/backups/` unchanged, record the redacted stage/code shown by the installer, and escalate with those paths and checksums. Do not retry with a merge, a different dump, `docker compose down`, broad PM2 commands, or manual PostgreSQL service restart. Passwords, pgpass paths, raw dump output, and raw command diagnostics are intentionally not displayed.
+On every install failure, restore failure, cancellation, terminal abandonment, or verification failure after PM2 quiescence, database rollback is attempted first when needed. Then, if the new services had been written, the installer stops `backend`, `websocket`, `web` and `postgresql-master` (they hold the ports of the old system; no container or volume is removed) and attempts bounded recovery of the legacy PostgreSQL container and exactly the acknowledged stopped PM2 identities. Preserve `/opt/alice/backups/` unchanged, record the redacted stage/code shown by the installer, and escalate with those paths and checksums.
+
+### Start the old system by hand
+
+The final screen prints these commands with the PM2 ids of this host. Write them down before leaving it.
+
+1. Stop the new services: `sudo docker stop alice_backend alice_websocket alice_web alice_postgresql-master`
+2. Keep them down after a reboot: `sudo docker update --restart=no alice_backend alice_web alice_postgresql-master`
+3. Start the old database: `sudo docker start postgres_postgresql-master_1`. If you chose to remove that container, this is not possible; recover from its preserved volumes and the legacy backup.
+4. Start the old application: `sudo pm2 list`, then `sudo pm2 start <id>` for each service the installer stopped.
+
+Backups are in `/opt/alice/backups/`: the legacy database is the `.dump` named on the final screen, with its `.manifest.json`; `alice-target-rollback-*.dump` is the new database before the restore. Never delete the backups or the Docker volumes.
+
+ Do not retry with a merge, a different dump, `docker compose down`, broad PM2 commands, or manual PostgreSQL service restart. Passwords, pgpass paths, raw dump output, and raw command diagnostics are intentionally not displayed.
 
 Feature rollback removes the interactive restore action and returns Migration to its validated-backup completion state. It does not delete either operator backup or change non-migration routes.
 

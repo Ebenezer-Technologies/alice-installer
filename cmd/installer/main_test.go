@@ -959,7 +959,7 @@ func TestInteractiveProductionMigrationUsesOnlySudoDockerAdapters(t *testing.T) 
 	if _, ok := action.Executor.(migration.SudoDockerExecutor); !ok {
 		t.Fatalf("migration helper executor = %T", action.Executor)
 	}
-	validator, ok := action.Validator.(migration.PG11ArchiveValidator)
+	validator, ok := action.Validator.(migration.PostgreSQLArchiveValidator)
 	if !ok {
 		t.Fatalf("archive validator = %T", action.Validator)
 	}

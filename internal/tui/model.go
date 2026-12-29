@@ -165,6 +165,9 @@ type Model struct {
 	restoreResult                migration.RestoreResult
 	migrationLease               *migration.PreInstallMigrationLease
 	migrationRecoveryCode        string
+	recoveryRan                  bool
+	recoveryTargets              []migration.PM2Target
+	newStackStopFailed           bool
 	migrationDiagnostic          *installation.PM2ObservationDiagnostic
 	originalFailure              *InstallFailureMsg
 	quiescenceAuthPending        bool
@@ -705,6 +708,7 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		m.migrationPending = false
 		m.applyMigrationPortPolicy()
 		m.migrationRecoveryCode = boundedRecoveryCode(msg.Recovery, msg.Err)
+		m.newStackStopFailed = msg.StackStopErr != nil
 		recoveryFields := runlog.Fields{Attempted: msg.Recovery.Attempted, Recovered: msg.Recovery.Recovered, Verified: boolPtr(msg.Recovery.Verified), ErrorClass: fmt.Sprintf("%T", msg.Err)}
 		if msg.Recovery.Diagnostic != nil {
 			recoveryFields.Operation, recoveryFields.Cause = msg.Recovery.Diagnostic.Operation, msg.Recovery.Diagnostic.Cause

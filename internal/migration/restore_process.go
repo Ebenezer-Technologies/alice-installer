@@ -72,7 +72,7 @@ func BuildTargetBackupDump(config workspace.TargetDatabaseConfig, credential Cre
 		"--label", HelperCleanupLabel + "=true", "--label", HelperOperationLabel + "=" + operationID,
 		"--mount", "type=bind,src=" + credential.hostPath + ",dst=" + ContainerPGPassPath + ",readonly",
 		"--env", "PGPASSFILE=" + ContainerPGPassPath, string(PostgreSQLClientImage),
-		"pg_dump", "--format=custom", "--file=-", "--no-password",
+		"pg_dump", "--format=custom", "--no-password",
 		"--host=" + config.Host, fmt.Sprintf("--port=%d", config.Port), "--username=" + config.User, "--dbname=" + config.Database,
 	}, Timeout: defaultProcessTimeout}, nil
 }

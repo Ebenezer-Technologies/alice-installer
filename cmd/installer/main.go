@@ -357,7 +357,7 @@ func buildDependencies(_ context.Context, f flags, interactive bool) tui.Depende
 				}},
 				Executor:  migrationDocker,
 				Transport: migration.CredentialTransport{},
-				Validator: migration.PG11ArchiveValidator{Executor: migrationDocker, Timeout: 30 * time.Minute},
+				Validator: migration.PostgreSQLArchiveValidator{Executor: migrationDocker, Timeout: 30 * time.Minute},
 				GOOS:      runtime.GOOS,
 				Timeout:   30 * time.Minute,
 			}
@@ -368,7 +368,7 @@ func buildDependencies(_ context.Context, f flags, interactive bool) tui.Depende
 			if err == nil {
 				deps.LegacyRestoreAction = coordinator
 				deps.MigrationHandoff = &migration.PreInstallMigrationCoordinator{
-					Legacy:    migration.BackupGate{Validator: migration.PG11ArchiveValidator{Executor: migrationDocker, Timeout: 30 * time.Minute}},
+					Legacy:    migration.BackupGate{Validator: migration.PostgreSQLArchiveValidator{Executor: migrationDocker, Timeout: 30 * time.Minute}},
 					Container: migration.DockerLegacyContainerController{Executor: migrationDocker},
 					PM2: installation.PM2Quiescer{
 						Snapshots: installation.LinuxPM2SnapshotProvider{

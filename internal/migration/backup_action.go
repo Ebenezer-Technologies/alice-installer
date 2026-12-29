@@ -143,7 +143,7 @@ func (r BackupRemediation) String() string {
 		"Verify the legacy database and backup destination, then retry.",
 		"Verify destination permissions and free space, then retry.",
 		"Verify local credential-file permissions, then retry.",
-		"Verify the approved PostgreSQL helper image is available, then retry.",
+		"Verify the PostgreSQL helper images are available (sudo docker pull " + string(PostgreSQLClientImage) + "), then retry.",
 		"Verify database availability and retry the backup.",
 		"Verify Docker and the legacy database are available, then retry.",
 		"Verify destination storage health and free space, then retry.",
@@ -292,6 +292,11 @@ type BackupAction struct {
 	Timeout   time.Duration
 }
 
+// clientPreparer is a validator that must obtain its client before it can run.
+type clientPreparer interface {
+	Prepare(context.Context) error
+}
+
 type BackupProgressStage uint8
 
 const (
@@ -356,8 +361,17 @@ func (a BackupAction) RunWithProgress(ctx context.Context, plan BackupPlan, prog
 	if plan.container.Image != PostgreSQL11Image || !fullContainerID.MatchString(plan.container.ID) {
 		return backupFailure(BackupPreconditionFailed, stages, BackupStagePreconditions, BackupFailureLegacyContainerInvalid, BackupRemediationPrerequisites)
 	}
-	stages[BackupStagePreconditions].Status = BackupStagePassed
 	emitBackupProgress(progress, BackupProgressPreparing)
+	// The restore needs this client too: without it, stop while nothing is touched.
+	if client, ok := a.Validator.(clientPreparer); ok {
+		if err := client.Prepare(ctx); err != nil {
+			if ctx.Err() != nil {
+				return backupFailure(BackupCancelled, stages, BackupStagePreconditions, BackupFailureCancelled, BackupRemediationRetry)
+			}
+			return backupFailure(BackupPreconditionFailed, stages, BackupStagePreconditions, BackupFailureHelperPrecondition, BackupRemediationHelperImage)
+		}
+	}
+	stages[BackupStagePreconditions].Status = BackupStagePassed
 	staged, err := a.Store.Prepare(ctx, plan.destination)
 	if err != nil {
 		return backupFailure(BackupDestinationFailed, stages, BackupStageDestination, BackupFailureDestination, BackupRemediationDestination)

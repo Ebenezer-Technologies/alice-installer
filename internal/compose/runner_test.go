@@ -406,6 +406,17 @@ func TestCLICompose_ServiceControlUsesBackendOnlyDirectArgv(t *testing.T) {
 	}
 }
 
+func TestCLICompose_StopNewStackStopsOnlyThePortHoldersAndRemovesNothing(t *testing.T) {
+	runner := &platform.FakeCommandRunner{}
+	if err := compose.NewCLICompose(runner, nil).StopNewStack(context.Background(), []string{"base.yml"}, ".env"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"compose", "-f", "base.yml", "--env-file", ".env", "stop", "backend", "websocket", "web", "postgresql-master"}
+	if runner.LastName != "docker" || !equalArgs(runner.LastArgs, want) {
+		t.Fatalf("command = %q %v, want docker %v", runner.LastName, runner.LastArgs, want)
+	}
+}
+
 func TestCLICompose_ServiceControlRejectsUnsafeServicesWithoutExecution(t *testing.T) {
 	for _, service := range []string{"", " ", "backend postgresql-master", "postgresql-master", "alice_backend", "down", "restart"} {
 		t.Run(service, func(t *testing.T) {

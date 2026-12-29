@@ -106,6 +106,12 @@ func (f *FakeComposeRunner) StartService(_ context.Context, files []string, envF
 	return f.StartServiceErr
 }
 
+// StopNewStack records the call.
+func (f *FakeComposeRunner) StopNewStack(context.Context, []string, string) error {
+	f.CallOrder = append(f.CallOrder, "stop-new-stack")
+	return nil
+}
+
 // HealthStatus returns Healths, HealthErr.
 func (f *FakeComposeRunner) HealthStatus(_ context.Context, _ []string, _ string) ([]ServiceHealth, error) {
 	return f.Healths, f.HealthErr

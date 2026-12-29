@@ -159,7 +159,7 @@ func validOperationID(operationID string) bool {
 
 func safeTargetStaging(path, destination, operationID string) bool {
 	info, err := os.Lstat(path)
-	return validOperationID(operationID) && err == nil && info.Mode().Perm() == 0o600 && filepath.Dir(path) == destination && filepath.Base(path) == ".target-rollback-"+operationID+".part" && safeRestoreFile(path)
+	return validOperationID(operationID) && err == nil && info.Mode().Perm() == 0o600 && filepath.Dir(path) == filepath.Clean(destination) && filepath.Base(path) == ".target-rollback-"+operationID+".part" && safeRestoreFile(path)
 }
 
 func publishTargetRollback(staged, destination, operationID string) (BackupRef, error) {
