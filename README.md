@@ -5,7 +5,7 @@ TUI installer for the Alice Guardian Docker Compose stack. Written in Go with Bu
 ## Install (one-liner)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Jcaltamar/alice-installer/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Ebenezer-Technologies/alice-installer/main/scripts/install.sh | bash
 ```
 
 The script detects your OS + CPU architecture, downloads the matching binary from the latest GitHub release, verifies the SHA256 checksum, and installs to `~/.local/bin/alice-installer`. Override the destination with `INSTALL_DIR=/usr/local/bin` or pin a version with `VERSION=v0.1.0`.
@@ -88,7 +88,7 @@ See [RUNBOOK.md](RUNBOOK.md#authentication-values) for edges connected to a clou
 
 ## Manual install
 
-Grab the archive for your platform from [Releases](https://github.com/Jcaltamar/alice-installer/releases), verify against `checksums.txt`, extract, and drop the `alice-installer` binary anywhere on your `PATH`.
+Grab the archive for your platform from [Releases](https://github.com/Ebenezer-Technologies/alice-installer/releases), verify against `checksums.txt`, extract, and drop the `alice-installer` binary anywhere on your `PATH`.
 
 ## Targets (v1)
 
@@ -108,7 +108,7 @@ See `openspec/changes/` for the specification-driven development artifacts that 
 ## Build from source
 
 ```sh
-git clone https://github.com/Jcaltamar/alice-installer.git
+git clone https://github.com/Ebenezer-Technologies/alice-installer.git
 cd alice-installer
 make test        # run unit tests
 make test-short  # skip slow/integration

@@ -2,16 +2,16 @@
 # alice-installer bootstrap script.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/Jcaltamar/alice-installer/main/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/Ebenezer-Technologies/alice-installer/main/scripts/install.sh | bash
 #
 # Environment overrides:
 #   INSTALL_DIR   destination for the binary (default: $HOME/.local/bin)
 #   VERSION       specific release tag (default: latest)
-#   REPO          override repo slug (default: Jcaltamar/alice-installer)
+#   REPO          override repo slug (default: Ebenezer-Technologies/alice-installer)
 
 set -euo pipefail
 
-REPO="${REPO:-Jcaltamar/alice-installer}"
+REPO="${REPO:-Ebenezer-Technologies/alice-installer}"
 BINARY="alice-installer"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/bin}"
 VERSION="${VERSION:-}"
