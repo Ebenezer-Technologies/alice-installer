@@ -334,6 +334,13 @@ func TestNewDependencies_WiresInteractiveDetectionAndUpdate(t *testing.T) {
 		if deps.LegacyBackupAction == nil || deps.LegacyRestoreAction == nil || deps.MigrationHandoff == nil || deps.LegacyBackupRequest.ConfigEnvironment != "" || deps.LegacyBackupRequest.Destination != "/opt/alice/backups/" {
 			t.Fatalf("supported interactive platforms must wire backup, restore, and PM2 handoff actions for /opt/alice/backups/, got %q", deps.LegacyBackupRequest.Destination)
 		}
+		handoff, ok := deps.MigrationHandoff.(*migration.PreInstallMigrationCoordinator)
+		if !ok {
+			t.Fatalf("handoff = %T", deps.MigrationHandoff)
+		}
+		if final, ok := handoff.Final.(migration.FinalLegacyBackup); !ok || final.Destination != "/opt/alice/backups/" || final.Action.Validator == nil {
+			t.Fatalf("final backup = %#v", handoff.Final)
+		}
 	} else if deps.LegacyBackupAction != nil || deps.LegacyRestoreAction != nil || deps.MigrationHandoff != nil {
 		t.Fatal("unsupported platforms must not wire backup, restore, or PM2 handoff actions")
 	}

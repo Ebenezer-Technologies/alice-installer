@@ -57,7 +57,7 @@ func (m Model) beginMigrationQuiescence() (Model, tea.Cmd) {
 	m.quiescenceCancel = cancel
 	m.state = StateMigrationQuiescence
 	handoff, runner := m.deps.MigrationHandoff, m.deps.Compose
-	backup := migration.BackupRef{DumpPath: m.backupResult.DumpPath, ManifestPath: m.backupResult.ManifestPath, SHA256: m.backupResult.SHA256, Size: m.backupResult.Size, SourceHost: m.backupResult.SourceHost, SourcePort: m.backupResult.SourcePort}
+	backup := migration.BackupRef{DumpPath: m.backupResult.DumpPath, ManifestPath: m.backupResult.ManifestPath, SHA256: m.backupResult.SHA256, Size: m.backupResult.Size, SourceHost: m.backupResult.SourceHost, SourcePort: m.backupResult.SourcePort, Environment: m.migrationEnv}
 	return m, func() (msg tea.Msg) {
 		defer func() {
 			if recover() != nil {
@@ -143,9 +143,6 @@ func (m Model) hasLiveMigrationLease() bool {
 }
 
 func boundedRecoveryCode(recovery installation.PM2Recovery, err error) string {
-	if recovery.Code == migration.DispositionManualRecoveryCode {
-		return recovery.Code
-	}
 	if recovery.Code == migration.LegacyPostgreSQLNotReadyCode {
 		return recovery.Code
 	}
@@ -161,6 +158,19 @@ func boundedRecoveryCode(recovery installation.PM2Recovery, err error) string {
 	return "pm2-recovery-unproven"
 }
 
+// finalBackupExplanation covers a failure between stopping PM2 and PostgreSQL.
+func (m Model) finalBackupExplanation(failure migration.FinalBackupError) string {
+	text := "The final copy of the old database could not be taken: " + failure.Detail + "."
+	if failure.Code == migration.OtherClientsCode {
+		text = "Other clients are connected to the old database and could write after the copy: " + failure.Detail + ".\nClose them and run the installer again."
+	}
+	text += "\nPostgreSQL was never stopped and nothing was removed."
+	if !m.recoveryRan {
+		text += " The old application was started again."
+	}
+	return text
+}
+
 // manualRecoverySteps are the commands that bring the legacy system back; the
 // RUNBOOK lists the same ones.
 func (m Model) manualRecoverySteps() string {
@@ -173,11 +183,9 @@ func (m Model) manualRecoverySteps() string {
 		steps.WriteString("sudo docker stop alice_backend alice_websocket alice_web alice_postgresql-master\n")
 		steps.WriteString("sudo docker update --restart=no alice_backend alice_web alice_postgresql-master\n")
 	}
-	if m.containerDisposition == migration.DispositionStop {
-		steps.WriteString("sudo docker start " + migration.LegacyPostgreSQLMasterName + "\n")
-		if host := m.backupResult.SourceHost; host != "" {
-			fmt.Fprintf(&steps, "Wait until this says it is accepting connections:\nsudo docker run --rm --network host %s \\\n  pg_isready -h %s -p %d\n", migration.PostgreSQLClientImage, host, m.backupResult.SourcePort)
-		}
+	steps.WriteString("sudo docker start " + migration.LegacyPostgreSQLMasterName + "\n")
+	if host := m.backupResult.SourceHost; host != "" {
+		fmt.Fprintf(&steps, "Wait until this says it is accepting connections:\nsudo docker run --rm --network host %s \\\n  pg_isready -h %s -p %d\n", migration.PostgreSQLClientImage, host, m.backupResult.SourcePort)
 	}
 	if len(m.recoveryTargets) > 0 {
 		steps.WriteString("sudo pm2 start")
@@ -209,6 +217,10 @@ func boundedQuiescenceCode(err error) string {
 	if errors.As(err, new(stoppedLegacyError)) {
 		return "legacy-container-stopped"
 	}
+	var final migration.FinalBackupError
+	if errors.As(err, &final) {
+		return final.Code
+	}
 	var failure installation.QuiescenceError
 	if errors.As(err, &failure) {
 		switch failure.Code {
@@ -232,7 +244,7 @@ func boundedQuiescenceDiagnostic(err error) *installation.PM2ObservationDiagnost
 }
 
 func (m Model) migrationQuiescenceView() string {
-	return m.deps.Theme.TextMuted.Render("Quiescing confirmed legacy services and applying the selected PostgreSQL disposition before installation. Press Escape to cancel safely.\n")
+	return m.deps.Theme.TextMuted.Render("Stopping the legacy application, taking the final copy of its database and stopping PostgreSQL.\nWith a large database this takes long. Press Escape to cancel safely.\n")
 }
 
 func (m Model) migrationRecoveryView() string {
@@ -265,6 +277,10 @@ func (m Model) migrationTerminalView() string {
 	if m.originalFailure != nil && (errors.As(m.originalFailure.Err, &stopped) || errors.As(m.originalFailure.Err, &images)) {
 		message.WriteString("\n" + m.originalFailure.Err.Error() + "\n\n")
 	}
+	var final migration.FinalBackupError
+	if m.originalFailure != nil && errors.As(m.originalFailure.Err, &final) {
+		message.WriteString("\n" + m.finalBackupExplanation(final) + "\n\n")
+	}
 	if m.deps.LogPath != "" {
 		message.WriteString("Log: " + m.deps.LogPath + "\n")
 	}
@@ -287,9 +303,6 @@ func (m Model) migrationTerminalView() string {
 				message.WriteString(field.label + ": " + field.value + "\n")
 			}
 		}
-	}
-	if m.migrationRecoveryCode == migration.DispositionManualRecoveryCode {
-		message.WriteString("\nThe legacy container was removed and cannot be recreated automatically; use the preserved volumes and validated backup for bounded manual recovery.\n")
 	}
 	view := strings.TrimSuffix(message.String(), "\n")
 	if m.width > 0 {

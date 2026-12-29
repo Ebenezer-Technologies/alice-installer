@@ -124,16 +124,16 @@ func TestDatabaseSpaceCheckAddsUpWhatEachFileSystemNeeds(t *testing.T) {
 	df := func(backupDevice string, backupFree int, dataDevice string, dataFree int) string {
 		return fmt.Sprintf("Filesystem 1024-blocks Used Available Capacity Mounted on\n%s %d 0 %d 0%% /backups\n%s %d 0 %d 0%% /probe\n", backupDevice, 500*gib, backupFree*gib, dataDevice, 500*gib, dataFree*gib)
 	}
-	// A 10 GiB database: two backups are 20 GiB, the new data directory 11 GiB.
+	// A 10 GiB database: three backups are 30 GiB, the new data directory 11 GiB.
 	for _, tt := range []struct {
 		name string
 		df   string
 		want []string
 	}{
-		{"one file system fits", df("/dev/sda1", 31, "/dev/sda1", 31), nil},
-		{"one file system short", df("/dev/sda1", 30, "/dev/sda1", 30), []string{"31.0 GiB free", "30.0 GiB", "/opt/alice/backups", "/var/lib/docker"}},
-		{"two file systems fit", df("/dev/sda1", 20, "/dev/sdb1", 11), nil},
-		{"backups short", df("/dev/sda1", 19, "/dev/sdb1", 100), []string{"/opt/alice/backups needs 20.0 GiB free", "19.0 GiB"}},
+		{"one file system fits", df("/dev/sda1", 41, "/dev/sda1", 41), nil},
+		{"one file system short", df("/dev/sda1", 40, "/dev/sda1", 40), []string{"41.0 GiB free", "40.0 GiB", "/opt/alice/backups", "/var/lib/docker"}},
+		{"two file systems fit", df("/dev/sda1", 30, "/dev/sdb1", 11), nil},
+		{"backups short", df("/dev/sda1", 29, "/dev/sdb1", 100), []string{"/opt/alice/backups needs 30.0 GiB free", "29.0 GiB"}},
 		{"data short", df("/dev/sda1", 100, "/dev/sdb1", 10), []string{"/var/lib/docker needs 11.0 GiB free", "10.0 GiB"}},
 		{"not measurable", "", []string{"could not be measured"}},
 	} {
@@ -213,7 +213,7 @@ func TestFailedMigrationStartsPM2OnlyWhenTheOldPostgreSQLAnswers(t *testing.T) {
 			container := tt.container
 			container.events = &events
 			quiescer := &handoffQuiescer{events: &events, stopped: acknowledgedQuiescence()}
-			coordinator := PreInstallMigrationCoordinator{Legacy: &handoffBackup{}, PM2: quiescer, Container: &container}
+			coordinator := PreInstallMigrationCoordinator{Final: &handoffFinal{}, Legacy: &handoffBackup{}, PM2: quiescer, Container: &container}
 			lease, err := coordinator.Begin(context.Background(), source, strings.Repeat("a", 64), DispositionStop)
 			if err != nil {
 				t.Fatal(err)

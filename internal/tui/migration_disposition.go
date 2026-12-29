@@ -43,7 +43,7 @@ func (m migrationDispositionModel) View() string {
 	var b strings.Builder
 	b.WriteString(m.theme.Primary.Bold(true).Render("Choose legacy PostgreSQL container disposition"))
 	b.WriteString("\n\nThe validated backup is complete. Volumes are always preserved.\n\n")
-	choices := []string{"Stop legacy PostgreSQL container (recommended)", "Remove legacy PostgreSQL container (volumes preserved)"}
+	choices := []string{"Stop legacy PostgreSQL container (recommended)", "Remove it after a successful migration (volumes preserved)"}
 	for i, choice := range choices {
 		prefix := "  "
 		if i == m.cursor {
@@ -57,5 +57,5 @@ func (m migrationDispositionModel) View() string {
 
 func (m Model) migrationRemoveConfirmationView() string {
 	return m.deps.Theme.Danger.Bold(true).Render("Confirm irreversible container removal") +
-		"\n\nOnly the corroborated legacy PostgreSQL container will be removed. Its volumes will be preserved. The installer cannot automatically recreate the removed container if later work fails.\n\nPress Enter to confirm removal or Escape to return without mutation.\n"
+		"\n\nThe corroborated legacy PostgreSQL container is stopped like the other option and removed only after the migration ends well. Its volumes are preserved. The installer cannot automatically recreate a removed container.\n\nPress Enter to confirm removal or Escape to return without mutation.\n"
 }

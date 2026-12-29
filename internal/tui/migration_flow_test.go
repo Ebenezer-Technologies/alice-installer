@@ -495,18 +495,3 @@ func TestMigrationSudoDockerPermissionFailureIsRedacted(t *testing.T) {
 		}
 	}
 }
-
-func TestRemoveDownstreamFailureShowsBoundedManualRecovery(t *testing.T) {
-	m := NewModel(buildTestDeps())
-	m.state = StateMigrationResult
-	m.migrationRecoveryCode = migration.DispositionManualRecoveryCode
-	view := m.View()
-	for _, want := range []string{migration.DispositionManualRecoveryCode, "cannot be recreated automatically", "preserved volumes", "validated backup"} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("manual recovery view missing %q: %q", want, view)
-		}
-	}
-	if strings.Contains(view, strings.Repeat("a", 64)) {
-		t.Fatalf("manual recovery view leaked an ID: %q", view)
-	}
-}

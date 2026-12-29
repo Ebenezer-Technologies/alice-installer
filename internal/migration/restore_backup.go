@@ -2,8 +2,6 @@ package migration
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -128,7 +126,7 @@ func validRestoreBackup(ref BackupRef) bool {
 	if !safeRestoreFile(ref.DumpPath) || !safeRestoreFile(ref.ManifestPath) || ref.SHA256 == "" || ref.Size <= 0 {
 		return false
 	}
-	sum, size, err := restoreHash(ref.DumpPath)
+	sum, size, err := hashFile(ref.DumpPath)
 	if err != nil || sum != ref.SHA256 || size != ref.Size {
 		return false
 	}
@@ -163,7 +161,7 @@ func safeTargetStaging(path, destination, operationID string) bool {
 }
 
 func publishTargetRollback(staged, destination, operationID string) (BackupRef, error) {
-	sum, size, err := restoreHash(staged)
+	sum, size, err := hashFile(staged)
 	if err != nil {
 		return BackupRef{}, err
 	}
@@ -186,13 +184,4 @@ func publishTargetRollback(staged, destination, operationID string) (BackupRef, 
 	}
 	manifestCreated = false
 	return BackupRef{DumpPath: dump, ManifestPath: manifest, SHA256: sum, Size: size}, nil
-}
-
-func restoreHash(path string) (string, int64, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", 0, err
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]), int64(len(data)), nil
 }

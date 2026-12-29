@@ -5,6 +5,7 @@ package migration
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -108,6 +109,18 @@ func TestMigrationRecoveryAndImagesIntegration(t *testing.T) {
 	}
 }
 
+// integrationResolver returns a new secret each time, as reading the legacy file does.
+type integrationResolver struct {
+	config   ResolvedConfig
+	password string
+}
+
+func (r integrationResolver) Resolve(context.Context, ConfigRequest) (ResolvedConfig, error) {
+	config := r.config
+	config.password = newSecret(r.password)
+	return config, nil
+}
+
 // absentImageExecutor asks Docker for an image no registry can serve.
 type absentImageExecutor struct{}
 
@@ -199,31 +212,60 @@ func TestMigrationClientToolsIntegration(t *testing.T) {
 		t.Fatal("an image that cannot be pulled was accepted")
 	}
 
-	// Legacy backup, exactly as built for the client.
-	legacyConfig := ResolvedConfig{Environment: EnvironmentProduction, Dialect: DialectPostgreSQL, Database: "legacy_app", Username: "guardian", Host: "127.0.0.1", Port: 5432, password: newSecret(password)}
-	credential, err := (CredentialTransport{TempRoot: t.TempDir()}).Prepare(legacyConfig)
+	// The first backup, taken by the production action while the old system writes.
+	legacyConfig := ResolvedConfig{Environment: EnvironmentProduction, Dialect: DialectPostgreSQL, Database: "legacy_app", Username: "guardian", Host: "127.0.0.1", Port: 5432}
+	resolver := integrationResolver{config: legacyConfig, password: password}
+	action := BackupAction{
+		Resolver:  resolver,
+		Inspector: staticBackupInspector{identity: ContainerIdentity{ID: strings.Repeat("a", 64), Image: PostgreSQL11Image}},
+		Store:     OSDestinationStore{},
+		Executor:  joinedExecutor{source},
+		Transport: CredentialTransport{TempRoot: t.TempDir()},
+		Validator: PostgreSQLArchiveValidator{Executor: joinedExecutor{source}, Timeout: 2 * time.Minute},
+		Space:     DatabaseSpaceCheck{Executor: joinedExecutor{source}},
+		GOOS:      "linux",
+	}
+	backups := filepath.Join(secureTempDir(t), "backups")
+	plan, err := action.Preflight(ctx, BackupRequest{Destination: backups, ConfigEnvironment: "production"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := BuildHelperDump(HelperDumpRequest{GOOS: "linux", Container: ContainerIdentity{ID: strings.Repeat("a", 64), Image: PostgreSQL11Image}, Config: legacyConfig, Credential: credential})
-	if err != nil {
+	first := action.Run(ctx, plan)
+	if first.Outcome != BackupValidated {
+		t.Fatalf("first backup = %s %s", first.FailureCode, first.Detail)
+	}
+
+	// A client that is not PM2 stays connected: no final copy may be taken.
+	final := FinalLegacyBackup{Action: action, Destination: backups, DrainLimit: 3 * time.Second}
+	firstRef := BackupRef{DumpPath: first.DumpPath, SourceHost: first.SourceHost, SourcePort: first.SourcePort, Environment: EnvironmentProduction}
+	if err := exec.CommandContext(ctx, "docker", "exec", "--detach", "--env", "PGAPPNAME=intruder", source, "psql", "--username=guardian", "--dbname=legacy_app", "--command=SELECT pg_sleep(120)").Run(); err != nil {
 		t.Fatal(err)
 	}
-	legacyDump := filepath.Join(t.TempDir(), "legacy.dump")
-	file, err := os.OpenFile(legacyDump, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	for query(source, "guardian", "legacy_app", "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'intruder'") != "1" {
+		time.Sleep(200 * time.Millisecond)
+	}
+	var refused FinalBackupError
+	if _, err := final.Take(ctx, firstRef); !errors.As(err, &refused) || refused.Code != OtherClientsCode || !strings.Contains(refused.Detail, "guardian (intruder)") {
+		t.Fatalf("final backup with a client connected = %v", err)
+	}
+	// The legacy user need not be a superuser to see the other sessions.
+	query(source, "guardian", "legacy_app", "CREATE ROLE watcher LOGIN")
+	watching := legacyConfig
+	watching.Username = "watcher"
+	unprivileged := final
+	unprivileged.Action.Resolver = integrationResolver{config: watching, password: password}
+	if clients, err := unprivileged.otherClients(ctx, EnvironmentProduction); err != nil || !strings.Contains(clients, "guardian (intruder)") {
+		t.Fatalf("sessions seen without privileges = %q, %v", clients, err)
+	}
+	query(source, "guardian", "legacy_app", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'intruder'")
+
+	// Written after the first backup: only the final copy can carry these rows.
+	query(source, "guardian", "legacy_app", "INSERT INTO people (name) VALUES ('d'), ('e')")
+	finalRef, err := final.Take(ctx, firstRef)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("final backup: %v", err)
 	}
-	if err := (DatabaseSpaceCheck{Executor: joinedExecutor{source}}).Check(ctx, legacyConfig, credential, t.TempDir()); err != nil {
-		t.Fatalf("space check: %v", err)
-	}
-	result := RunHelper(ctx, joinedExecutor{source}, run, credential, file)
-	if err := file.Close(); err != nil || result.Outcome != ProcessSucceeded {
-		t.Fatalf("legacy dump = %#v, %v", result, err)
-	}
-	if err := validator.Validate(ctx, legacyDump); err != nil {
-		t.Errorf("legacy archive validation: %v", err)
-	}
+	legacyDump := finalRef.DumpPath
 
 	reachability := PostgreSQLReachabilityAdapter{Executor: joinedExecutor{target}, Prepare: func(_ context.Context, cfg workspace.TargetDatabaseConfig) (CredentialFile, error) {
 		return PrepareTargetCredential(CredentialTransport{TempRoot: t.TempDir()}, cfg)
@@ -248,7 +290,7 @@ func TestMigrationClientToolsIntegration(t *testing.T) {
 	if got := query(target, cfg.User, cfg.Database, "SELECT count(*) FROM pg_indexes WHERE tablename LIKE 'bulk\\_%'"); got != "3000" {
 		t.Fatalf("restored indexes = %q", got)
 	}
-	if got := query(target, cfg.User, cfg.Database, "SELECT string_agg(name, ',' ORDER BY id) FROM people"); got != "a,b,c" {
+	if got := query(target, cfg.User, cfg.Database, "SELECT string_agg(name, ',' ORDER BY id) FROM people"); got != "a,b,c,d,e" {
 		t.Fatalf("restored rows = %q", got)
 	}
 	if _, _, err := replacement.Replace(ctx, cfg, rollback); err != nil {

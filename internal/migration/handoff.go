@@ -15,9 +15,12 @@ type PreInstallMigrationCoordinator struct {
 	Legacy          BackupRevalidator
 	PM2             installation.LegacyPM2Quiescer
 	Container       LegacyContainerController
+	Final           FinalBackup
 	RecoveryContext func() (context.Context, context.CancelFunc)
 }
 type PreInstallMigrationLease struct {
+	// Final is the copy to restore, taken with no writers left.
+	Final       BackupRef
 	owner       *PreInstallMigrationCoordinator
 	quiescence  installation.PM2Quiescence
 	containerID string
@@ -47,7 +50,7 @@ func (l *PreInstallMigrationLease) PM2Targets() []PM2Target {
 }
 
 func (c *PreInstallMigrationCoordinator) Begin(ctx context.Context, backup BackupRef, containerID string, disposition ContainerDisposition) (*PreInstallMigrationLease, error) {
-	if c == nil || c.Legacy == nil || c.PM2 == nil || c.Container == nil || !fullContainerID.MatchString(containerID) || disposition > DispositionRemove || ctx.Err() != nil {
+	if c == nil || c.Legacy == nil || c.PM2 == nil || c.Container == nil || c.Final == nil || !fullContainerID.MatchString(containerID) || disposition > DispositionRemove || ctx.Err() != nil {
 		return nil, errors.New("pre-install migration is unavailable")
 	}
 	if _, err := c.Legacy.Revalidate(ctx, backup); err != nil || ctx.Err() != nil {
@@ -68,64 +71,68 @@ func (c *PreInstallMigrationCoordinator) Begin(ctx context.Context, backup Backu
 		}
 		return nil, errors.Join(errors.New("pre-install migration quiescence is incomplete"), err)
 	}
-	if result, err := c.Container.Apply(ctx, containerID, disposition); err != nil || ctx.Err() != nil {
-		var containerErr error
-		if disposition == DispositionRemove && result.Code == DispositionStoppedCode {
-			recoveryCtx, cancel := c.recoveryContext()
-			recovery, recoveryErr := c.Container.Recover(recoveryCtx, containerID, DispositionStop)
-			cancel()
-			if recoveryErr != nil || !recovery.Verified {
-				containerErr = errors.Join(errors.New(DispositionRecoveryUnprovenCode), recoveryErr)
-			}
-		}
-		// The container still exists unless the removal went through: PM2 waits for it.
-		stillExists := disposition == DispositionStop || result.Code == DispositionStoppedCode
-		if stillExists && (containerErr != nil || c.waitDatabase(backup.SourceHost, backup.SourcePort) != nil) {
+	final, err := c.Final.Take(ctx, backup)
+	if err != nil || ctx.Err() != nil {
+		return c.restartAfterFailedCopy(quiescence, err)
+	}
+	lease := &PreInstallMigrationLease{Final: final, owner: c, quiescence: cloneQuiescence(quiescence), containerID: containerID, disposition: disposition, sourceHost: backup.SourceHost, sourcePort: backup.SourcePort}
+	// Only stopped: a container is removed after the migration ended well.
+	if _, err := c.Container.Apply(ctx, containerID, DispositionStop); err != nil || ctx.Err() != nil {
+		if c.waitDatabase(backup.SourceHost, backup.SourcePort) != nil {
 			// Left to the recovery, which tries again and says what to do.
-			return &PreInstallMigrationLease{owner: c, quiescence: cloneQuiescence(quiescence), containerID: containerID, disposition: DispositionStop, sourceHost: backup.SourceHost, sourcePort: backup.SourcePort}, errors.Join(errors.New("legacy container disposition failed"), containerErr)
+			return lease, errors.New("legacy container disposition failed")
 		}
-		_, pm2Err := c.recover(quiescence)
-		if containerErr != nil {
-			return nil, errors.Join(errors.New("legacy container disposition failed"), containerErr, pm2Err)
-		}
+		_, _ = c.recover(quiescence)
 		if errors.Is(err, ErrSudoDockerPermission) {
 			return nil, ErrSudoDockerPermission
 		}
 		return nil, errors.New("legacy container disposition failed")
 	}
-	return &PreInstallMigrationLease{owner: c, quiescence: cloneQuiescence(quiescence), containerID: containerID, disposition: disposition, sourceHost: backup.SourceHost, sourcePort: backup.SourcePort}, nil
+	return lease, nil
 }
+
+// restartAfterFailedCopy puts PM2 back: PostgreSQL was never stopped.
+func (c *PreInstallMigrationCoordinator) restartAfterFailedCopy(quiescence installation.PM2Quiescence, cause error) (*PreInstallMigrationLease, error) {
+	var failed FinalBackupError
+	if !errors.As(cause, &failed) {
+		failed = FinalBackupError{Code: FinalBackupFailedCode, Detail: BackupFailureDump.String()}
+	}
+	if len(quiescence.Evidence) > 0 {
+		if recovery, err := c.recover(quiescence); err != nil || !recovery.Verified {
+			return &PreInstallMigrationLease{owner: c, quiescence: cloneQuiescence(quiescence), pm2Only: true}, failed
+		}
+	}
+	return nil, failed
+}
+
+// CompleteSuccess removes the old container when that was chosen.
 func (c *PreInstallMigrationCoordinator) CompleteSuccess(lease *PreInstallMigrationLease) error {
-	_, _, err := c.consume(lease)
-	return err
+	_, first, err := c.consume(lease)
+	if err != nil || !first || lease.pm2Only || lease.disposition != DispositionRemove {
+		return err
+	}
+	ctx, cancel := c.recoveryContext()
+	defer cancel()
+	if _, err := c.Container.Apply(ctx, lease.containerID, DispositionRemove); err != nil {
+		return ErrLegacyContainerNotRemoved
+	}
+	return nil
 }
 func (c *PreInstallMigrationCoordinator) CompleteFailure(lease *PreInstallMigrationLease) (installation.PM2Recovery, error) {
 	quiescence, first, err := c.consume(lease)
 	if err != nil || !first {
 		return installation.PM2Recovery{}, err
 	}
-	container, containerErr := ContainerDispositionResult{Verified: true}, error(nil)
+	// PM2 applications must not start against a database that is not there.
 	if !lease.pm2Only {
 		containerCtx, cancelContainer := c.recoveryContext()
-		container, containerErr = c.Container.Recover(containerCtx, lease.containerID, lease.disposition)
+		container, containerErr := c.Container.Recover(containerCtx, lease.containerID)
 		cancelContainer()
-	}
-	// PM2 applications must not start against a database that is not there. A
-	// removed container has no database to wait for.
-	if !lease.pm2Only && lease.disposition == DispositionStop {
 		if containerErr != nil || !container.Verified || c.waitDatabase(lease.sourceHost, lease.sourcePort) != nil {
 			return installation.PM2Recovery{Code: LegacyPostgreSQLNotReadyCode}, errors.Join(errors.New(LegacyPostgreSQLNotReadyCode), containerErr)
 		}
 	}
-	pm2Ctx, cancelPM2 := c.recoveryContext()
-	pm2, pm2Err := c.PM2.Recover(pm2Ctx, quiescence)
-	cancelPM2()
-	if !lease.pm2Only && lease.disposition == DispositionRemove {
-		pm2.Code = DispositionManualRecoveryCode
-	} else if containerErr != nil || !container.Verified {
-		pm2.Code = DispositionRecoveryUnprovenCode
-	}
-	return pm2, errors.Join(containerErr, pm2Err)
+	return c.recover(quiescence)
 }
 
 // LegacyPostgreSQLReadyLimit is how long the recovery waits for the old database.

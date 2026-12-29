@@ -349,7 +349,7 @@ func buildDependencies(_ context.Context, f flags, interactive bool) tui.Depende
 			deps.MigrationAuthenticator = migrationAuthenticator
 			deps.MigrationAuthValidator = tui.SudoMigrationAuthorizationValidator{}
 			deps.MigrationAuthRefresher = migrationAuthenticator
-			deps.LegacyBackupAction = migration.BackupAction{
+			backupAction := migration.BackupAction{
 				Resolver:  migration.Resolver{},
 				Inspector: migration.InspectorDiscovery{Inspector: migration.DockerCLIInspector{Runner: migration.NewSudoDockerRunner(executor)}},
 				Store: migration.OSDestinationStore{Privilege: migration.SudoDestinationPrivilege{
@@ -362,6 +362,7 @@ func buildDependencies(_ context.Context, f flags, interactive bool) tui.Depende
 				GOOS:      runtime.GOOS,
 				Timeout:   30 * time.Minute,
 			}
+			deps.LegacyBackupAction = backupAction
 			deps.LegacyBackupRequest = migration.BackupRequest{Destination: backupRoot}
 			coordinator, err := migration.NewProductionRestoreCoordinator(migration.ProductionRestoreDependencies{
 				Compose: composeRunner, OperationID: newRestoreOperationID, DockerExecutor: migrationDocker,
@@ -371,6 +372,7 @@ func buildDependencies(_ context.Context, f flags, interactive bool) tui.Depende
 				deps.MigrationHandoff = &migration.PreInstallMigrationCoordinator{
 					Legacy:    migration.BackupGate{Validator: migration.PostgreSQLArchiveValidator{Executor: migrationDocker, Timeout: 30 * time.Minute}},
 					Container: migration.DockerLegacyContainerController{Executor: migrationDocker},
+					Final:     migration.FinalLegacyBackup{Action: backupAction, Destination: backupRoot},
 					PM2: installation.PM2Quiescer{
 						Snapshots: installation.LinuxPM2SnapshotProvider{
 							Inventory: installation.LinuxPM2Inventory{Runner: pm2Runner},

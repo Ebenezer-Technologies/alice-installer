@@ -36,7 +36,7 @@ func (m Model) beginMigrationImages() (Model, tea.Cmd) {
 		defer close(progress)
 		return MigrationImagesReadyMsg{Err: pullMigrationImages(context.Background(), deps, progress)}
 	}
-	return m, tea.Batch(run, m.pull.drainNext())
+	return m, tea.Batch(run, m.pull.drainNext(), keepSudoAlive())
 }
 
 // pullMigrationImages pulls and checks the images of the services the migration

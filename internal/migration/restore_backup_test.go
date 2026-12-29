@@ -147,7 +147,7 @@ func TestPublishTargetRollbackNeverOverwritesExistingManifest(t *testing.T) {
 	if err := os.WriteFile(staged, []byte("target archive"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sum, _, err := restoreHash(staged)
+	sum, _, err := hashFile(staged)
 	if err != nil {
 		t.Fatal(err)
 	}

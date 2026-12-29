@@ -35,10 +35,7 @@ func (c DatabaseSpaceCheck) Check(ctx context.Context, config ResolvedConfig, cr
 		return strings.TrimSpace(output.String())
 	}
 	image := string(PostgreSQLClientImage)
-	size, err := strconv.ParseUint(run("run", "--rm", "--pull=never", "--network", "host",
-		"--mount", "type=bind,src="+credential.hostPath+",dst="+ContainerPGPassPath+",readonly", "--env", "PGPASSFILE="+ContainerPGPassPath, image,
-		"psql", "--no-password", "--tuples-only", "--no-align", "--host="+config.Host, fmt.Sprintf("--port=%d", config.Port),
-		"--username="+config.Username, "--dbname="+config.Database, "--command=SELECT pg_database_size(current_database())"), 10, 64)
+	size, err := strconv.ParseUint(run(legacyQuery(config, credential, "SELECT pg_database_size(current_database())")...), 10, 64)
 	if err != nil {
 		return unmeasured
 	}
@@ -54,17 +51,18 @@ func (c DatabaseSpaceCheck) Check(ctx context.Context, config ResolvedConfig, cr
 	if !ok || !dataOK {
 		return unmeasured
 	}
-	twoBackups, newData := 2*size, size+newClusterBytes
+	// The first copy, the final one and the rollback copy of the new database.
+	copies, newData := 3*size, size+newClusterBytes
 	var short []string
 	switch {
 	case backupDisk == dataDisk:
-		if free := min(backupFree, dataFree); free < twoBackups+newData {
-			short = append(short, fmt.Sprintf("%s and the Docker volumes (%s) share a file system, which needs %s free (two backups %s + new database %s) and has %s.",
-				backups, dockerRoot, gibibytes(twoBackups+newData), gibibytes(twoBackups), gibibytes(newData), gibibytes(free)))
+		if free := min(backupFree, dataFree); free < copies+newData {
+			short = append(short, fmt.Sprintf("%s and the Docker volumes (%s) share a file system, which needs %s free (three backups %s + new database %s) and has %s.",
+				backups, dockerRoot, gibibytes(copies+newData), gibibytes(copies), gibibytes(newData), gibibytes(free)))
 		}
 	default:
-		if backupFree < twoBackups {
-			short = append(short, fmt.Sprintf("%s needs %s free for two backups and has %s.", backups, gibibytes(twoBackups), gibibytes(backupFree)))
+		if backupFree < copies {
+			short = append(short, fmt.Sprintf("%s needs %s free for three backups and has %s.", backups, gibibytes(copies), gibibytes(backupFree)))
 		}
 		if dataFree < newData {
 			short = append(short, fmt.Sprintf("%s needs %s free for the new database (Docker volumes) and has %s.", dockerRoot, gibibytes(newData), gibibytes(dataFree)))

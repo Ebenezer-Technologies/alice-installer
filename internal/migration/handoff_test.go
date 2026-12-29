@@ -14,7 +14,7 @@ func TestPreInstallMigrationCoordinatorBeginRequiresBackupCompleteQuiescenceAndC
 	events := []string{}
 	backup, quiescer := &handoffBackup{events: &events}, &handoffQuiescer{events: &events, stopped: acknowledgedQuiescence()}
 	container := &handoffContainer{events: &events}
-	coordinator := PreInstallMigrationCoordinator{Legacy: backup, PM2: quiescer, Container: container}
+	coordinator := PreInstallMigrationCoordinator{Final: &handoffFinal{}, Legacy: backup, PM2: quiescer, Container: container}
 	id := strings.Repeat("a", 64)
 	lease, err := coordinator.Begin(context.Background(), BackupRef{DumpPath: "/opt/alice/backups/legacy.dump"}, id, DispositionStop)
 	if err != nil || lease == nil {
@@ -25,7 +25,7 @@ func TestPreInstallMigrationCoordinatorBeginRequiresBackupCompleteQuiescenceAndC
 	}
 	failedEvents := []string{}
 	failedBackup := &handoffBackup{events: &failedEvents, err: errors.New("invalid")}
-	if lease, err := (&PreInstallMigrationCoordinator{Legacy: failedBackup, PM2: quiescer, Container: container}).Begin(context.Background(), BackupRef{}, id, DispositionStop); err == nil || lease != nil || strings.Join(failedEvents, ",") != "backup" {
+	if lease, err := (&PreInstallMigrationCoordinator{Final: &handoffFinal{}, Legacy: failedBackup, PM2: quiescer, Container: container}).Begin(context.Background(), BackupRef{}, id, DispositionStop); err == nil || lease != nil || strings.Join(failedEvents, ",") != "backup" {
 		t.Fatalf("backup failure lease = %#v, events = %q, err = %v", lease, strings.Join(failedEvents, ","), err)
 	}
 	quiescer.stopped.Evidence = nil
@@ -49,7 +49,7 @@ func TestPreInstallMigrationCoordinatorBeginRequiresBackupCompleteQuiescenceAndC
 }
 func TestPreInstallMigrationCoordinatorAcceptsVerifiedNoopQuiescence(t *testing.T) {
 	quiescer := &handoffQuiescer{stopped: installation.PM2Quiescence{NoopVerified: true}}
-	coordinator := PreInstallMigrationCoordinator{Legacy: &handoffBackup{}, PM2: quiescer, Container: &handoffContainer{}}
+	coordinator := PreInstallMigrationCoordinator{Final: &handoffFinal{}, Legacy: &handoffBackup{}, PM2: quiescer, Container: &handoffContainer{}}
 	lease, err := coordinator.Begin(context.Background(), BackupRef{}, strings.Repeat("a", 64), DispositionStop)
 	if err != nil || lease == nil || len(lease.PM2Targets()) != 0 {
 		t.Fatalf("lease = %#v, targets = %#v, err = %v", lease, lease.PM2Targets(), err)
@@ -59,7 +59,7 @@ func TestPreInstallMigrationCoordinatorAcceptsVerifiedNoopQuiescence(t *testing.
 func TestPreInstallMigrationCoordinatorCompletionConsumesLeaseOnce(t *testing.T) {
 	backup, quiescer := &handoffBackup{}, &handoffQuiescer{stopped: acknowledgedQuiescence()}
 	contexts := 0
-	coordinator := PreInstallMigrationCoordinator{Legacy: backup, PM2: quiescer, Container: &handoffContainer{}, RecoveryContext: func() (context.Context, context.CancelFunc) {
+	coordinator := PreInstallMigrationCoordinator{Final: &handoffFinal{}, Legacy: backup, PM2: quiescer, Container: &handoffContainer{}, RecoveryContext: func() (context.Context, context.CancelFunc) {
 		contexts++
 		return context.WithCancel(context.Background())
 	}}
@@ -83,7 +83,7 @@ func TestPreInstallMigrationCoordinatorCompletionConsumesLeaseOnce(t *testing.T)
 func TestCompleteFailureGivesPM2IndependentRecoveryBudget(t *testing.T) {
 	quiescer := &handoffQuiescer{stopped: acknowledgedQuiescence(), requireBudget: 15 * time.Millisecond}
 	container := &handoffContainer{consumeContext: true}
-	coordinator := PreInstallMigrationCoordinator{Legacy: &handoffBackup{}, PM2: quiescer, Container: container, RecoveryContext: func() (context.Context, context.CancelFunc) {
+	coordinator := PreInstallMigrationCoordinator{Final: &handoffFinal{}, Legacy: &handoffBackup{}, PM2: quiescer, Container: container, RecoveryContext: func() (context.Context, context.CancelFunc) {
 		return context.WithTimeout(context.Background(), 20*time.Millisecond)
 	}}
 	lease, err := coordinator.Begin(context.Background(), BackupRef{}, strings.Repeat("a", 64), DispositionStop)
@@ -147,7 +147,7 @@ func (c *handoffContainer) Apply(_ context.Context, _ string, disposition Contai
 	return ContainerDispositionResult{Verified: true}, nil
 }
 
-func (c *handoffContainer) Recover(ctx context.Context, _ string, disposition ContainerDisposition) (ContainerDispositionResult, error) {
+func (c *handoffContainer) Recover(ctx context.Context, _ string) (ContainerDispositionResult, error) {
 	if c.events != nil {
 		*c.events = append(*c.events, "container-recover")
 	}
@@ -157,9 +157,6 @@ func (c *handoffContainer) Recover(ctx context.Context, _ string, disposition Co
 	if c.consumeContext {
 		<-ctx.Done()
 		return ContainerDispositionResult{Code: DispositionRestartedCode, Verified: true}, nil
-	}
-	if disposition == DispositionRemove {
-		return ContainerDispositionResult{Code: DispositionManualRecoveryCode}, nil
 	}
 	return ContainerDispositionResult{Code: DispositionRestartedCode, Verified: true}, nil
 }
@@ -185,32 +182,4 @@ func (q *handoffQuiescer) Recover(ctx context.Context, _ installation.PM2Quiesce
 		*q.events = append(*q.events, "pm2-recover")
 	}
 	return installation.PM2Recovery{Attempted: 1, Recovered: 1, Verified: true}, nil
-}
-
-func TestBeginRecoversPartiallyRemovedContainerBeforePM2(t *testing.T) {
-	for _, tt := range []struct {
-		name, recoveryCode string
-		recoveryErr        error
-	}{
-		{name: "restart succeeds", recoveryCode: DispositionRestartedCode},
-		{name: "restart fails", recoveryCode: DispositionRecoveryUnprovenCode, recoveryErr: errors.New("restart failed")},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			events := []string{}
-			container := &handoffContainer{events: &events, applyResult: ContainerDispositionResult{Code: DispositionStoppedCode, Verified: true}, applyErr: errors.New("rm failed"), recoveryResult: ContainerDispositionResult{Code: tt.recoveryCode, Verified: tt.recoveryErr == nil}, recoveryErr: tt.recoveryErr}
-			coordinator := PreInstallMigrationCoordinator{Legacy: &handoffBackup{events: &events}, PM2: &handoffQuiescer{events: &events, stopped: acknowledgedQuiescence()}, Container: container}
-			lease, err := coordinator.Begin(context.Background(), BackupRef{}, strings.Repeat("d", 64), DispositionRemove)
-			// An unproven restart leaves PM2 stopped and a lease for the recovery.
-			want := "backup,quiesce,remove,container-recover,wait :0,pm2-recover"
-			if tt.recoveryErr != nil {
-				want = "backup,quiesce,remove,container-recover"
-			}
-			if (lease != nil) != (tt.recoveryErr != nil) || err == nil || strings.Join(events, ",") != want {
-				t.Fatalf("lease/events/error = %#v/%q/%v", lease, strings.Join(events, ","), err)
-			}
-			if tt.recoveryErr != nil && !strings.Contains(err.Error(), DispositionRecoveryUnprovenCode) {
-				t.Fatalf("error = %v", err)
-			}
-		})
-	}
 }

@@ -48,6 +48,8 @@ type BackupRef struct {
 	// SourceHost and SourcePort are where the legacy PostgreSQL answers.
 	SourceHost string
 	SourcePort int
+	// Environment selects the legacy configuration block again for the final copy.
+	Environment EnvironmentName
 }
 type BackupEvidence struct {
 	DumpPath, ManifestPath, SHA256 string

@@ -590,6 +590,9 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		}
 		return m.beginMigrationImages()
 
+	case sudoKeepAliveMsg:
+		return m.renewSudo()
+
 	case MigrationImagesReadyMsg:
 		if m.state != StateMigrationImages {
 			return m, nil
@@ -682,6 +685,9 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 				m.migrationLease = msg.Lease
 				m.migrationPending = true
 				failure := InstallFailureMsg{Err: msg.Err, Stage: "migration-quiescence-recovery"}
+				if errors.As(msg.Err, new(migration.FinalBackupError)) {
+					failure.Stage = "migration-final-backup"
+				}
 				m.originalFailure = &failure
 				return m.beginMigrationRecovery()
 			}
@@ -689,6 +695,9 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			m.migrationRecoveryCode = boundedQuiescenceCode(msg.Err)
 			if errors.As(msg.Err, new(stoppedLegacyError)) {
 				m.originalFailure = &InstallFailureMsg{Err: msg.Err, Stage: "migration-quiescence"}
+			}
+			if errors.As(msg.Err, new(migration.FinalBackupError)) {
+				m.originalFailure = &InstallFailureMsg{Err: msg.Err, Stage: "migration-final-backup"}
 			}
 			fields := runlog.Fields{ErrorClass: fmt.Sprintf("%T", msg.Err)}
 			if diagnostic := boundedQuiescenceDiagnostic(msg.Err); diagnostic != nil {
@@ -701,15 +710,18 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			return m, nil
 		}
 		m.migrationLease = msg.Lease
+		// Restore the copy taken with no writers left, not the first one.
+		if final := msg.Lease.Final; final.DumpPath != "" {
+			m.backupResult.DumpPath, m.backupResult.ManifestPath = final.DumpPath, final.ManifestPath
+			m.backupResult.SHA256, m.backupResult.Size = final.SHA256, final.Size
+		}
 		targets := make([]runlog.Target, 0, len(msg.Lease.PM2Targets()))
 		for _, target := range msg.Lease.PM2Targets() {
 			targets = append(targets, runlog.Target{PMID: target.PMID, Name: target.Name, Port: target.Port})
 		}
 		m.log(runlog.Event{Event: "pm2-quiescence", Stage: "quiescence", Status: "verified", Code: "pm2-stop-verified", Fields: runlog.Fields{Targets: targets, Attempted: len(targets), Verified: boolPtr(true)}})
+		// Removal waits for the end of a successful migration.
 		dispositionCode := migration.DispositionStoppedCode
-		if m.containerDisposition == migration.DispositionRemove {
-			dispositionCode = migration.DispositionRemovedCode
-		}
 		m.log(runlog.Event{Event: "container-disposition", Stage: "quiescence", Status: "verified", Code: dispositionCode, Fields: runlog.Fields{Verified: boolPtr(true)}})
 		m.migrationPending = true
 		m.applyMigrationPortPolicy()
@@ -745,6 +757,10 @@ func (m Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		m.migrationLease = nil
 		m.migrationPending = false
 		m.applyMigrationPortPolicy()
+		if errors.Is(msg.Err, migration.ErrLegacyContainerNotRemoved) {
+			msg.Success.Warning = "The old PostgreSQL container is stopped but could not be removed: sudo docker rm " + migration.LegacyPostgreSQLMasterName
+			msg.Err = nil
+		}
 		if msg.Err != nil {
 			m.migrationRecoveryCode = "pm2-lease-completion-failed"
 			m.state = StateMigrationResult
