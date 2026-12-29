@@ -19,10 +19,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/jcaltamar/alice-installer/internal/assets"
+	"gopkg.in/yaml.v3"
 )
 
 var updateGolden = flag.Bool("update", false, "regenerate golden files")
@@ -248,11 +250,38 @@ func TestComposeRender(t *testing.T) {
 			if readErr != nil {
 				t.Fatalf("read golden: %v", readErr)
 			}
-			if !bytes.Equal(goldenBytes, out) {
+			// Compared as data: Compose versions order and quote their output differently.
+			if !sameYAML(t, goldenBytes, out) {
 				t.Errorf("rendered output does not match golden %s\n--- want ---\n%s\n--- got ---\n%s",
 					goldenPath, goldenBytes, out)
 			}
 		})
+	}
+}
+
+func sameYAML(t *testing.T, want, got []byte) bool {
+	t.Helper()
+	var wantData, gotData any
+	for _, document := range []struct {
+		text []byte
+		data *any
+	}{{want, &wantData}, {got, &gotData}} {
+		if err := yaml.Unmarshal(document.text, document.data); err != nil {
+			t.Fatalf("parse compose output: %v", err)
+		}
+	}
+	return reflect.DeepEqual(wantData, gotData)
+}
+
+func TestSameYAML(t *testing.T) {
+	want := []byte("a: 'yes'\nb: [1, 2]\n")
+	if !sameYAML(t, want, []byte("b: [1, 2]\na: \"yes\"\n")) {
+		t.Error("order and quoting must not matter")
+	}
+	for _, other := range []string{"a: 'no'\nb: [1, 2]\n", "a: 'yes'\nb: [2, 1]\n", "a: 'yes'\nb: [1, 2]\nc: 1\n"} {
+		if sameYAML(t, want, []byte(other)) {
+			t.Errorf("%q must differ", other)
+		}
 	}
 }
 

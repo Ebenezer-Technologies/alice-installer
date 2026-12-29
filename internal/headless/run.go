@@ -60,7 +60,7 @@ type Config struct {
 	GPUDetected bool
 
 	// VerifyTimeout overrides the default 60s health-check timeout.
-	// When zero, the production default (60s) is used.
+	// When zero, compose.DefaultVerifyTimeout is used.
 	VerifyTimeout time.Duration
 
 	// VerifyPollInterval overrides the default 3s poll interval.
@@ -324,11 +324,7 @@ func Run(ctx context.Context, cfg Config, deps Dependencies, out io.Writer) erro
 		// 6. Verify
 		// ------------------------------------------------------------------
 		logf(out, "verify", "waiting for services to become healthy…")
-		healthTimeout := cfg.VerifyTimeout
-		if healthTimeout == 0 {
-			healthTimeout = 60 * time.Second
-		}
-		services, err := compose.WaitStable(ctx, deps.Compose, composeFiles, envPath, cfg.VerifyPollInterval, healthTimeout,
+		services, err := compose.WaitStable(ctx, deps.Compose, composeFiles, envPath, cfg.VerifyPollInterval, cfg.VerifyTimeout,
 			func(message string) { logf(out, "verify", "%s", message) })
 		if err != nil {
 			return fmt.Errorf("verify: %w", err)

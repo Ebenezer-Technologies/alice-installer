@@ -3,6 +3,7 @@ package migration
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jcaltamar/alice-installer/internal/compose"
 	"github.com/jcaltamar/alice-installer/internal/platform"
@@ -112,7 +113,7 @@ func TestComposeBackendProbeFailsClosedForCancelledAndFailedEvidence(t *testing.
 	if stopped, err := probe.BackendStopped(ctx, []string{"compose.yml"}, ".env"); err == nil || stopped {
 		t.Fatalf("cancelled stopped evidence = %t, %v", stopped, err)
 	}
-	probe = ComposeBackendProbe{Compose: &compose.FakeComposeRunner{HealthErr: context.DeadlineExceeded}}
+	probe = ComposeBackendProbe{Compose: &compose.FakeComposeRunner{HealthErr: context.DeadlineExceeded}, PollInterval: time.Millisecond, Timeout: time.Millisecond}
 	if err := probe.WaitHealthy(context.Background(), []string{"compose.yml"}, ".env"); err == nil {
 		t.Fatal("failed health evidence was accepted")
 	}
@@ -131,7 +132,7 @@ func TestComposeBackendProbeRequiresPositiveUnambiguousEvidence(t *testing.T) {
 		{"missing", nil, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			probe := ComposeBackendProbe{Compose: &compose.FakeComposeRunner{Healths: tc.healths}}
+			probe := ComposeBackendProbe{Compose: &compose.FakeComposeRunner{Healths: tc.healths}, PollInterval: time.Millisecond, Timeout: time.Millisecond}
 			stopped, stopErr := probe.BackendStopped(context.Background(), []string{"compose.yml"}, ".env")
 			if stopped != tc.stopped || (tc.name == "ambiguous" || tc.name == "missing") != (stopErr != nil) {
 				t.Fatalf("stopped = %t, %v", stopped, stopErr)

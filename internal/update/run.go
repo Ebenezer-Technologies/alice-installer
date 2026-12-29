@@ -101,12 +101,8 @@ func runDeploy(ctx context.Context, deps Dependencies, files []string, envFile s
 }
 
 func runVerify(ctx context.Context, cfg Config, deps Dependencies, files []string, envFile string, out io.Writer) error {
-	timeout := cfg.VerifyTimeout
-	if timeout == 0 {
-		timeout = 3 * time.Minute
-	}
 	fmt.Fprintln(out, "[verify] waiting for services to become healthy…")
-	services, err := compose.WaitStable(ctx, deps.Compose, files, envFile, cfg.VerifyPollInterval, timeout,
+	services, err := compose.WaitStable(ctx, deps.Compose, files, envFile, cfg.VerifyPollInterval, cfg.VerifyTimeout,
 		func(message string) { fmt.Fprintf(out, "[verify] %s\n", message) })
 	if err != nil {
 		return fmt.Errorf("verify: %w", err)

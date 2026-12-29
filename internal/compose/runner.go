@@ -430,6 +430,10 @@ func (c *CLICompose) HealthStatus(ctx context.Context, files []string, envFile s
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("docker compose ps output unreadable")
 	}
+	statuses, err = c.onlyConfigured(ctx, files, envFile, statuses)
+	if err != nil {
+		return nil, err
+	}
 	if err := c.addRestarts(ctx, statuses); err != nil {
 		return nil, err
 	}
